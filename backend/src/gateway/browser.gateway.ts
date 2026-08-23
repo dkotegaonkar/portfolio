@@ -16,6 +16,7 @@ import {
 } from '../agent/agent.config';
 import { GeminiSession, OUTPUT_SAMPLE_RATE } from '../gemini/gemini-session';
 import { AvatarClient } from '../avatar/avatar.client';
+import { allowedOrigins } from '../main';
 
 const WS_PATH = '/ws/browser';
 
@@ -103,9 +104,11 @@ export class BrowserGateway
   }
 
   private isAllowedOrigin(origin?: string): boolean {
-    const allowed = process.env.FRONTEND_ORIGIN ?? 'http://localhost:3000';
     // Same-origin requests and non-browser clients omit the header entirely.
-    return !origin || origin === allowed;
+    if (!origin) return true;
+    // A list, because Vercel serves the production domain and every preview
+    // deployment from different hostnames.
+    return allowedOrigins().includes(origin);
   }
 
   private handleConnection(ws: WebSocket): void {
