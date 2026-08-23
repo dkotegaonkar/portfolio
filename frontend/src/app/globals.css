@@ -1,0 +1,149 @@
+@import "tailwindcss";
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Design tokens
+
+   Dark-committed. The palette is deliberately cool-neutral with a single
+   mint→blue accent ramp; every accent in the UI comes from these two stops so
+   the page reads as one system rather than a pile of gradients.
+   ──────────────────────────────────────────────────────────────────────────── */
+@theme {
+  /* surfaces, back to front */
+  --color-bg: #08090a;
+  --color-surface: #0e1013;
+  --color-elev: #16191d;
+  --color-line: #22262c;
+  --color-line-strong: #313741;
+
+  /* text */
+  --color-fg: #e9ebee;
+  --color-muted: #8b929c;
+  --color-faint: #5b626c;
+
+  /* accent ramp — the only chromatic colors in the system */
+  --color-accent: #4fe3c1;
+  --color-accent-2: #6aa8ff;
+  --color-accent-dim: #1d3f3a;
+
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+
+  /* fluid display scale — clamps so headings never need breakpoint overrides */
+  --text-display: clamp(2.75rem, 8vw, 5.5rem);
+  --text-h1: clamp(2rem, 5vw, 3.25rem);
+  --text-h2: clamp(1.5rem, 3vw, 2rem);
+
+  --radius-card: 14px;
+
+  --animate-rise: rise 0.7s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  --animate-pulse-ring: pulse-ring 2.4s ease-out infinite;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes pulse-ring {
+  0% {
+    opacity: 0.5;
+    transform: scale(0.85);
+  }
+  70%,
+  100% {
+    opacity: 0;
+    transform: scale(1.6);
+  }
+}
+
+/* ── base ─────────────────────────────────────────────────────────────────── */
+
+html {
+  scroll-behavior: smooth;
+  /* offset anchor targets so the sticky nav doesn't cover section headings */
+  scroll-padding-top: 6rem;
+}
+
+body {
+  background-color: var(--color-bg);
+  color: var(--color-fg);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--color-accent);
+  color: #04120f;
+}
+
+/* Scroll-reveal targets start hidden; <Reveal> adds animate-rise on
+   intersection, and layout.tsx forces visibility when JS is unavailable. */
+.reveal {
+  opacity: 0;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ── composite utilities ──────────────────────────────────────────────────── */
+
+@utility container-page {
+  width: 100%;
+  max-width: 68rem;
+  margin-inline: auto;
+  padding-inline: 1.5rem;
+}
+
+/* Gradient text using the accent ramp. Background-clip needs the transparent
+   fill, so this is cleaner as one utility than four classes at every call site. */
+@utility text-gradient {
+  background-image: linear-gradient(
+    100deg,
+    var(--color-fg) 0%,
+    var(--color-accent) 55%,
+    var(--color-accent-2) 100%
+  );
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+}
+
+@utility label-mono {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--color-faint);
+}
+
+/* Faint dot grid for the hero. Pure CSS — no image request. */
+@utility bg-dotgrid {
+  background-image: radial-gradient(
+    circle at 1px 1px,
+    var(--color-line-strong) 1px,
+    transparent 0
+  );
+  background-size: 32px 32px;
+}

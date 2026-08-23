@@ -1,0 +1,56 @@
+# dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# builds
+dist/
+build/
+.next/
+out/
+
+# env / secrets — never commit
+.env
+.env.*
+!.env.example
+*.pem
+google*.json
+
+# logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# test / coverage
+coverage/
+
+# editor / os
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# vercel / turbo
+.vercel
+.turbo
+
+# python
+.venv/
+__pycache__/
+*.pyc
+
+# avatar assets — large binaries, keep out of git
+avatar/models/
+avatar/results/
+avatar/source/
+*.pth
+*.safetensors
+*.pt
+
+# The full-resolution take (~26MB) belongs on the Modal volume, not in git —
+# see avatar/source/ above. The 512x512 web loop is ~170KB and MUST be
+# committed: Vercel builds from the repo, so ignoring it would 404 in
+# production and silently drop the widget back to its placeholder.
+
+# Benchmark output from modal_app.py::benchmark
+avatar/bench-frame.jpg

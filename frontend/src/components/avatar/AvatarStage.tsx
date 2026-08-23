@@ -1,0 +1,172 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import type { AvatarFrameBuffer, PlaybackClock } from "@/lib/avatarSync";
+
+export type AvatarState =
+  | "idle"
+  | "connecting"
+  | "preparing"
+  | "listening"
+  | "thinking"
+  | "speaking";
+
+type Props = {
+  state: AvatarState;
+  /** Looping source video of me. Absent until the take is recorded. */
+  idleSrc?: string;
+  /** Live MuseTalk output. When both are present the canvas takes over. */
+  frameBuffer?: AvatarFrameBuffer;
+  clock?: PlaybackClock;
+  className?: string;
+};
+
+/**
+ * Renders the avatar in one of two modes:
+ *
+ *  - **idle video** — a looping take of me, used whenever the agent isn't
+ *    speaking, and as the permanent fallback if MuseTalk isn't wired up.
+ *  - **frame stream** — MuseTalk's lip-synced output, drawn to a canvas and
+ *    driven by the audio playback clock rather than wall time.
+ *
+ * MuseTalk generates a 256x256 face region which it pastes back into the
+ * 512x512 source frame, so this is intentionally capped around 320px. Scaling
+ * it to a hero-sized video would show the softness.
+ */
+export function AvatarStage({
+  state,
+  idleSrc,
+  frameBuffer,
+  clock,
+  className = "",
+}: Props) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [videoFailed, setVideoFailed] = useState(false);
+
+  const streaming = Boolean(frameBuffer && clock && state === "speaking");
+  // The video stays mounted even while frames stream; the canvas is layered on
+  // top. Unmounting it would reset playback and flash a black frame every time
+  // the agent starts or stops talking.
+  const showVideo = Boolean(idleSrc) && !videoFailed;
+
+  // Draw loop — runs only while frames are actually streaming.
+  useEffect(() => {
+    if (!streaming || !frameBuffer || !clock) return;
+
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+
+    let raf = 0;
+    const draw = () => {
+      const image = frameBuffer.frameAt(clock.position());
+      if (image) {
+        // Size the backing store to the frames themselves rather than to a
+        // constant. A fixed 256 canvas silently downsampled every frame the
+        // GPU sent, so raising the server's FRAME_SIZE would have had no
+        // visible effect at all — and the avatar dropped to a fifth of the
+        // idle loop's pixels the instant the agent started speaking.
+        if (canvas.width !== image.width || canvas.height !== image.height) {
+          canvas.width = image.width;
+          canvas.height = image.height;
+        }
+        ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      }
+      raf = requestAnimationFrame(draw);
+    };
+    raf = requestAnimationFrame(draw);
+
+    return () => cancelAnimationFrame(raf);
+  }, [streaming, frameBuffer, clock]);
+
+  // Keep the loop running in every state, not just "idle". Gating playback on
+  // state left the video frozen on a single frame the moment the agent started
+  // talking — which reads exactly like lip sync being broken.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !showVideo) return;
+    void video.play().catch(() => setVideoFailed(true));
+  }, [showVideo]);
+
+  return (
+    <div
+      className={`relative aspect-square w-full overflow-hidden rounded-2xl border border-line bg-elev ${className}`}
+    >
+      {showVideo && (
+        <video
+          ref={videoRef}
+          src={idleSrc}
+          muted
+          loop
+          playsInline
+          autoPlay
+          onError={() => setVideoFailed(true)}
+          className="h-full w-full object-cover"
+        />
+      )}
+
+      {/* Layered over the idle video so the switch is a crossfade rather than
+          a remount. Hidden rather than unmounted so the draw loop's canvas ref
+          stays stable across turns. */}
+      <canvas
+        ref={canvasRef}
+        width={320}
+        height={320}
+        className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-150 ${
+          streaming ? "opacity-100" : "opacity-0"
+        }`}
+      />
+
+      {/* Fallback whenever there's no take to play — currently the default,
+          since the source video hasn't been recorded yet. */}
+      {!showVideo && !streaming && <AvatarPlaceholder state={state} />}
+
+      <StatusBadge state={state} />
+    </div>
+  );
+}
+
+function AvatarPlaceholder({ state }: { state: AvatarState }) {
+  return (
+    <div className="bg-dotgrid absolute inset-0 grid place-items-center">
+      <div className="relative grid place-items-center">
+        {state !== "idle" && (
+          <span className="animate-pulse-ring absolute h-24 w-24 rounded-full bg-accent/40" />
+        )}
+        <span className="relative grid h-20 w-20 place-items-center rounded-full border border-accent-dim bg-surface font-mono text-2xl text-accent">
+          dk
+        </span>
+      </div>
+      <p className="label-mono absolute bottom-4 text-center text-[10px]">
+        avatar pending source video
+      </p>
+    </div>
+  );
+}
+
+const STATUS_COPY: Record<AvatarState, string | null> = {
+  idle: null,
+  connecting: "Connecting",
+  preparing: "Warming up",
+  listening: "Listening",
+  thinking: "Thinking",
+  speaking: "Speaking",
+};
+
+function StatusBadge({ state }: { state: AvatarState }) {
+  const copy = STATUS_COPY[state];
+  if (!copy) return null;
+
+  return (
+    <div className="absolute bottom-3 left-3 flex items-center gap-2 rounded-full border border-line bg-bg/80 px-3 py-1.5 backdrop-blur-sm">
+      <span className="relative flex h-1.5 w-1.5">
+        <span className="animate-pulse-ring absolute inline-flex h-full w-full rounded-full bg-accent" />
+        <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-accent" />
+      </span>
+      <span className="font-mono text-[10px] tracking-widest text-fg uppercase">
+        {copy}
+      </span>
+    </div>
+  );
+}
