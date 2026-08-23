@@ -1,0 +1,24 @@
+# Caddy in front of the gateway.
+#
+# Caddy is here for one reason: it obtains and renews a Let's Encrypt
+# certificate automatically. The browser page is served over HTTPS, so the
+# WebSocket must be wss://, and an HTTPS page is not allowed to open an
+# insecure socket — without TLS the widget simply never connects.
+#
+# WebSocket upgrades need no special configuration: reverse_proxy passes
+# Connection/Upgrade through and does not apply a write timeout to a
+# hijacked connection, so a long conversation is not severed mid-sentence.
+#
+# Install:
+#   sudo cp Caddyfile /etc/caddy/Caddyfile
+#   sudo caddy validate --config /etc/caddy/Caddyfile
+#   sudo systemctl reload caddy
+
+# Replace with the hostname whose A record points at this instance.
+api.example.com {
+	reverse_proxy 127.0.0.1:8080
+
+	log {
+		output file /var/log/caddy/gateway.log
+	}
+}

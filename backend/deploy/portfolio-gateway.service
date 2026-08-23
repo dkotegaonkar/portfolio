@@ -1,0 +1,44 @@
+# systemd unit for the gateway.
+#
+# Install:
+#   sudo cp portfolio-gateway.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now portfolio-gateway
+#
+# Logs:  journalctl -u portfolio-gateway -f
+
+[Unit]
+Description=Portfolio voice-agent gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/portfolio/backend
+
+# Secrets live outside the repo checkout, readable only by root.
+#   sudo install -m 600 /dev/null /etc/portfolio-gateway.env
+#   sudo nano /etc/portfolio-gateway.env
+EnvironmentFile=/etc/portfolio-gateway.env
+
+ExecStart=/usr/bin/node dist/main
+Restart=always
+RestartSec=5
+
+# A crashed agent should not take the box with it.
+MemoryMax=700M
+
+# Hardening. The process only needs to read its own directory and talk out.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/portfolio/backend
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=portfolio-gateway
+
+[Install]
+WantedBy=multi-user.target
