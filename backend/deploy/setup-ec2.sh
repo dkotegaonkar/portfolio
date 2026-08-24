@@ -45,12 +45,37 @@ else
 fi
 
 echo "==> Node"
-if ! command -v node >/dev/null || [[ "$(node -v | cut -c2- | cut -d. -f1)" -lt 20 ]]; then
+node_major() { command -v node >/dev/null && node -v | cut -c2- | cut -d. -f1 || echo 0; }
+
+if [[ "$(node_major)" -lt 20 ]]; then
+  # Prefer the distribution's own package. NodeSource publishes per release
+  # codename and lags new Ubuntu versions, so on a recent release its repo may
+  # not exist yet — while the distro itself already ships a current Node.
+  apt-get update
+  apt-get install -y nodejs npm || true
+fi
+
+if [[ "$(node_major)" -lt 20 ]]; then
+  echo "    distro node is $(node_major), falling back to NodeSource"
   curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
   apt-get install -y nodejs
 fi
-corepack enable
-echo "    $(node -v)"
+
+if [[ "$(node_major)" -lt 20 ]]; then
+  echo "error: could not install node >= 20 (got $(node_major))" >&2
+  exit 1
+fi
+echo "    node $(node -v)"
+
+# pnpm via corepack where available; corepack is deprecated and absent from
+# some builds, so fall back to a global install rather than failing here.
+if ! command -v pnpm >/dev/null; then
+  corepack enable 2>/dev/null && corepack prepare pnpm@latest --activate 2>/dev/null || true
+fi
+if ! command -v pnpm >/dev/null; then
+  npm install -g pnpm
+fi
+echo "    pnpm $(pnpm --version)"
 
 echo "==> Caddy"
 if ! command -v caddy >/dev/null; then
@@ -65,8 +90,10 @@ fi
 
 echo "==> Build"
 cd "$APP_DIR"
-sudo -u "$(stat -c '%U' /opt/portfolio)" env PATH="$PATH" pnpm install --frozen-lockfile
-sudo -u "$(stat -c '%U' /opt/portfolio)" env PATH="$PATH" pnpm run build
+OWNER="$(stat -c '%U' /opt/portfolio)"
+run_as_owner() { sudo -u "$OWNER" env PATH="$PATH" HOME="$(getent passwd "$OWNER" | cut -d: -f6)" "$@"; }
+run_as_owner pnpm install --frozen-lockfile
+run_as_owner pnpm run build
 
 echo "==> Secrets"
 if [[ ! -f "$ENV_FILE" ]]; then
