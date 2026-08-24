@@ -105,6 +105,20 @@ Any of these work:
 
 ### Provision
 
+`deploy/setup-ec2.sh` does everything below in one pass and is safe to re-run
+after a `git pull`:
+
+```bash
+cd /opt/portfolio/backend
+sudo ./deploy/setup-ec2.sh <hostname>     # e.g. dhruv-agent.duckdns.org
+```
+
+It adds swap on small instances (a 1GB box OOM-kills `nest build`), installs
+Node and Caddy, builds, writes the systemd unit and a Caddyfile for your
+hostname, and creates an empty `/etc/portfolio-gateway.env` for you to fill in.
+
+Doing it by hand instead:
+
 ```bash
 # Node 22
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
