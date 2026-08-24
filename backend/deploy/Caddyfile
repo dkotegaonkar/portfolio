@@ -6,8 +6,16 @@
 # insecure socket — without TLS the widget simply never connects.
 #
 # WebSocket upgrades need no special configuration: reverse_proxy passes
-# Connection/Upgrade through and does not apply a write timeout to a
-# hijacked connection, so a long conversation is not severed mid-sentence.
+# Connection/Upgrade through and does not apply a write timeout to a hijacked
+# connection, so a long conversation is not severed mid-sentence.
+#
+# Deliberately no `log` block. Directing Caddy at a file under /var/log/caddy
+# makes it exit at startup with "permission denied" unless that directory
+# already exists owned by the caddy user — the package does not create it, and
+# the failure looks like a firewall problem because nothing ever binds :80.
+# The journal is the default sink and the one you would actually read:
+#
+#   sudo journalctl -u caddy -f
 #
 # Install:
 #   sudo cp Caddyfile /etc/caddy/Caddyfile
@@ -17,8 +25,4 @@
 # Replace with the hostname whose A record points at this instance.
 api.example.com {
 	reverse_proxy 127.0.0.1:8080
-
-	log {
-		output file /var/log/caddy/gateway.log
-	}
 }

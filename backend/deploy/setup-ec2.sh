@@ -121,14 +121,18 @@ echo "==> Caddy config for $HOSTNAME"
 cat > /etc/caddy/Caddyfile <<EOF
 $HOSTNAME {
 	reverse_proxy 127.0.0.1:8080
-
-	log {
-		output file /var/log/caddy/gateway.log
-	}
 }
 EOF
 caddy validate --config /etc/caddy/Caddyfile 2>&1 | tail -2
-systemctl reload caddy 2>/dev/null || systemctl restart caddy
+# restart, not reload: reload is a no-op on a unit that is not running, which
+# is the state a previous bad config leaves behind.
+systemctl restart caddy
+sleep 1
+if ! systemctl is-active --quiet caddy; then
+  echo "error: caddy failed to start" >&2
+  journalctl -u caddy -n 15 --no-pager >&2
+  exit 1
+fi
 
 echo
 echo "Done. Next:"
