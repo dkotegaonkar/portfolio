@@ -108,6 +108,8 @@ export class AgentClient {
   private playbackCtx: AudioContext | null = null;
   private micStream: MediaStream | null = null;
   private worklet: AudioWorkletNode | null = null;
+  /** Mirrors the last state pushed to the handler, so the mic gate can read it. */
+  private state: AgentState = "idle";
 
   /** Sources already scheduled, kept so barge-in can cancel them. */
   private scheduled: AudioBufferSourceNode[] = [];
@@ -211,6 +213,19 @@ export class AgentClient {
 
     const ratio = this.captureCtx.sampleRate / INPUT_SAMPLE_RATE;
     this.worklet.port.onmessage = (event: MessageEvent<Float32Array>) => {
+      // Hold the mic shut for the whole time the agent is speaking. Dropping
+      // the frames here rather than muting downstream means Gemini never sees
+      // them at all, so they cannot be transcribed and cannot end the turn.
+      //
+      // "speaking" covers more than the server's turn: `endTurnWhenDrained`
+      // holds it until the browser has actually finished playing, which is the
+      // window where the avatar's own voice is coming out of the speakers. The
+      // gap between the last audio frame and "listening" is deliberate.
+      //
+      // This trades away barge-in. The `interrupted` event is now unreachable
+      // in practice, because interrupting requires audio arriving mid-turn.
+      if (this.state === "speaking") return;
+
       const pcm = floatToPcm16(event.data, ratio);
       if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(pcm);
     };
@@ -559,6 +574,7 @@ export class AgentClient {
   }
 
   private setState(state: AgentState): void {
+    this.state = state;
     this.handlers.onState?.(state);
   }
 

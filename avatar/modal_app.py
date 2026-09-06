@@ -457,12 +457,14 @@ def prepare_avatar(
 #   dhruv-hg   HeyGen export via Canva, letterboxed, talks throughout
 #   dhruv-sr   HeyGen screen recording, idle segment only
 #   dhruv-hg2  HeyGen export, full-frame 1946x1064, 19.7s, talks throughout
+#   dhruv-sil  silent take, 15s, mouth closed and blinking throughout, the
+#              footage letterboxed inside a 2880x1578 screen recording
 #              — current
 #
 # `modal volume ls avatar-media avatars` lists what is prepared. The env var is
 # only read locally; Modal containers do not inherit the shell environment, so
 # the default is what actually takes effect in the deployment.
-AVATAR_ID = os.environ.get("AVATAR_ID", "dhruv-hg2")
+AVATAR_ID = os.environ.get("AVATAR_ID", "dhruv-silent")
 
 FRAME_SIZE = int(os.environ.get("AVATAR_FRAME_SIZE", 320))
 

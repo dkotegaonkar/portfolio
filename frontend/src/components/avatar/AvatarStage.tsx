@@ -15,6 +15,8 @@ type Props = {
   state: AvatarState;
   /** Looping source video of me. Absent until the take is recorded. */
   idleSrc?: string;
+  /** Still frame shown while the GPU container warms. Same crop as the loop. */
+  posterSrc?: string;
   /** Live MuseTalk output. When both are present the canvas takes over. */
   frameBuffer?: AvatarFrameBuffer;
   clock?: PlaybackClock;
@@ -36,6 +38,7 @@ type Props = {
 export function AvatarStage({
   state,
   idleSrc,
+  posterSrc = "/avatar/poster.png",
   frameBuffer,
   clock,
   className = "",
@@ -45,10 +48,18 @@ export function AvatarStage({
   const [videoFailed, setVideoFailed] = useState(false);
 
   const streaming = Boolean(frameBuffer && clock && state === "speaking");
+
+  // Nothing is worth showing until the gateway says the GPU container is up:
+  // before "ready" the agent cannot answer, so a looping video of me sitting
+  // there reads as a broken avatar rather than a loading one. These three
+  // states are exactly the ones reachable after the gateway's `ready` event.
+  const streamReady =
+    state === "listening" || state === "thinking" || state === "speaking";
+  const hasSource = Boolean(idleSrc) && !videoFailed;
   // The video stays mounted even while frames stream; the canvas is layered on
   // top. Unmounting it would reset playback and flash a black frame every time
   // the agent starts or stops talking.
-  const showVideo = Boolean(idleSrc) && !videoFailed;
+  const showVideo = hasSource && streamReady;
 
   // Draw loop — runs only while frames are actually streaming.
   useEffect(() => {
@@ -118,11 +129,84 @@ export function AvatarStage({
         }`}
       />
 
-      {/* Fallback whenever there's no take to play — currently the default,
-          since the source video hasn't been recorded yet. */}
-      {!showVideo && !streaming && <AvatarPlaceholder state={state} />}
+      {/* Warming up: a still of the same crop, so the switch to the loop is a
+          change in motion rather than a change in framing. */}
+      {hasSource && !streamReady && (
+        <AvatarWarmup state={state} posterSrc={posterSrc} />
+      )}
+
+      {/* Fallback whenever there's no take to play at all. */}
+      {!hasSource && !streaming && <AvatarPlaceholder state={state} />}
 
       <StatusBadge state={state} />
+    </div>
+  );
+}
+
+/**
+ * How long a cold GPU container takes to answer, in seconds.
+ *
+ * Measured end to end against the deployed endpoint: ~77s for the run that
+ * builds the memory snapshot, a few seconds for one that restores it. The
+ * countdown is therefore a worst case, not a prediction — it is here so the
+ * wait reads as bounded rather than hung, and it degrades to "almost ready"
+ * rather than going negative or resetting.
+ */
+const WARMUP_SECONDS = 80;
+
+function AvatarWarmup({
+  state,
+  posterSrc,
+}: {
+  state: AvatarState;
+  posterSrc: string;
+}) {
+  const [elapsed, setElapsed] = useState(0);
+
+  // Only counts while something is actually being waited on. In "idle" the
+  // widget is open but nothing has been started, so a countdown would be
+  // claiming progress that isn't happening.
+  const warming = state === "connecting" || state === "preparing";
+
+  useEffect(() => {
+    if (!warming) return;
+    const id = window.setInterval(() => setElapsed((n) => n + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [warming]);
+
+  const left = Math.max(0, WARMUP_SECONDS - elapsed);
+
+  return (
+    <div className="absolute inset-0 grid place-items-center bg-elev">
+      <div className="relative grid place-items-center">
+        {warming && (
+          <span
+            className="absolute h-[62%] w-[62%] animate-spin rounded-full border-2 border-transparent border-t-accent"
+            style={{ animationDuration: "1.1s" }}
+            aria-hidden
+          />
+        )}
+        <img
+          src={posterSrc}
+          alt=""
+          className={`w-[56%] rounded-full transition-opacity duration-300 ${
+            warming ? "opacity-70" : "opacity-100"
+          }`}
+        />
+      </div>
+
+      {warming && (
+        <p
+          className="label-mono absolute bottom-4 text-center text-[10px]"
+          aria-live="polite"
+        >
+          {state === "connecting"
+            ? "connecting"
+            : left > 0
+              ? `warming up · ~${left}s`
+              : "almost ready"}
+        </p>
+      )}
     </div>
   );
 }
