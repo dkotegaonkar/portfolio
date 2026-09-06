@@ -453,14 +453,16 @@ def prepare_avatar(
 # overwriting the working one. Switching is then free and reverting costs no
 # GPU at all — change this default and redeploy.
 #
-#   dhruv     original recording, silent take
-#   dhruv-hg  HeyGen export via Canva, letterboxed, talks throughout
-#   dhruv-sr  HeyGen screen recording, idle segment only — current
+#   dhruv      original recording, silent take
+#   dhruv-hg   HeyGen export via Canva, letterboxed, talks throughout
+#   dhruv-sr   HeyGen screen recording, idle segment only
+#   dhruv-hg2  HeyGen export, full-frame 1946x1064, 19.7s, talks throughout
+#              — current
 #
 # `modal volume ls avatar-media avatars` lists what is prepared. The env var is
 # only read locally; Modal containers do not inherit the shell environment, so
 # the default is what actually takes effect in the deployment.
-AVATAR_ID = os.environ.get("AVATAR_ID", "dhruv-sr")
+AVATAR_ID = os.environ.get("AVATAR_ID", "dhruv-hg2")
 
 FRAME_SIZE = int(os.environ.get("AVATAR_FRAME_SIZE", 320))
 
@@ -551,6 +553,23 @@ auth = modal.Secret.from_name("avatar-auth")
     # mid-conversation is fatal. The gateway also pre-warms on page load.
     scaledown_window=300,
     timeout=900,
+    # Snapshot the container once `load()` has finished, so a cold start
+    # restores that memory image rather than re-running it. Everything the
+    # inference path touches — the fp16 weights on the GPU, and the decoded
+    # source frames and latents `_make_capturing_avatar` holds — lives in
+    # memory by then, which is exactly what a snapshot captures.
+    #
+    # The GPU half is alpha and only works because this is a single CUDA
+    # device with no `torch.compile`. Without it the snapshot would have to
+    # stop short of `.to(device)` and a restore would still pay the upload.
+    #
+    # Two things invalidate a snapshot and force a fresh one on the next cold
+    # start, both of which are just a slow first request: redeploying, and
+    # changing AVATAR_ID. Deleting the prepared avatar off `avatar-media`
+    # while a snapshot references it does NOT self-heal — it fails the
+    # restore — so retire an old id only after a redeploy has moved off it.
+    enable_memory_snapshot=True,
+    experimental_options={"enable_gpu_snapshot": True},
 )
 class Avatar:
     """Warm inference path: audio in, lip-synced frames out.
@@ -563,7 +582,7 @@ class Avatar:
     reimplementing their inference loop, and it tracks upstream changes.
     """
 
-    @modal.enter()
+    @modal.enter(snap=True)
     def load(self):
         import os
         import pathlib

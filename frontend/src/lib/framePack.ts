@@ -2,8 +2,8 @@
  * Loader for the preloaded MuseTalk source frames.
  *
  * The avatar service sends only the region it repaints, so the browser needs
- * the frames underneath it. Those ship as one packed file rather than 132
- * requests — see avatar/make-frame-pack.py for the writer.
+ * the frames underneath it. Those ship as one packed file rather than one
+ * request per frame — see avatar/make-frame-pack.py for the writer.
  *
  * Layout (little-endian):
  *
@@ -13,10 +13,10 @@
  *   uint32 length[count] JPEG byte length per frame
  *   ...concatenated JPEG payloads, in frame order
  *
- * Frames are held as Blobs, not ImageBitmaps: 132 decoded 512px frames is
- * ~132MB of RGBA, which is far too much to hold for a widget. Decoding happens
- * per patch instead, which is affordable because patches arrive seconds ahead
- * of the audio they belong to.
+ * Frames are held as Blobs, not ImageBitmaps: a decoded 512px frame is 1MB of
+ * RGBA, so the current 493-frame pack would be ~493MB held open — far too much
+ * for a widget. Decoding happens per patch instead, which is affordable
+ * because patches arrive seconds ahead of the audio they belong to.
  */
 
 const MAGIC = 0x31465641; // "AVF1" little-endian
