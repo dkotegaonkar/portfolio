@@ -681,6 +681,10 @@ class Avatar:
 
         self.ri = ri
         self.avatar = _make_capturing_avatar(ri)
+        # Deliberately NOT primed here. Priming before the snapshot would be
+        # captured as "already primed", and a restored container would then
+        # skip the work while still owing it — see _prime.
+        self._primed = False
         print("✅ models loaded and avatar materialised")
 
     @staticmethod
@@ -730,9 +734,10 @@ class Avatar:
 
         @api.post("/warm")
         async def warm_route(request: Request):
-            """Spin the container up without doing any work."""
+            """Spin the container up AND make it ready to answer quickly."""
             authorize(request)
-            return {"status": "warm"}
+            primed = self._prime()
+            return {"status": "warm", "primed": primed}
 
         @api.post("/generate")
         async def generate_route(request: Request):
@@ -790,13 +795,58 @@ class Avatar:
 
     @modal.method()
     def warm(self) -> str:
-        """Cheap call whose only job is to spin a container up.
+        """Spin a container up and take it all the way to answering quickly.
 
-        The gateway fires this when a visitor opens the widget, so the ~20s
-        cold start happens while they are reading the page rather than after
-        they press the button.
+        The gateway fires this when a visitor opens the widget, so the cold
+        start happens while they are reading the page rather than after they
+        press the button.
         """
+        self._prime()
         return "warm"
+
+    def _prime(self) -> bool:
+        """Pay the first-inference cost before the visitor's first sentence.
+
+        Having the models loaded is not the same as being able to run them.
+        The first real call additionally pays CUDA kernel autotuning and
+        Whisper's first forward pass — measured at ~18s for 2s of audio here,
+        against ~0.6s steady state. `benchmark` has documented that number all
+        along; the mistake was that `warm` returned before paying it.
+
+        The consequence was specific and bad. The gateway holds the greeting
+        until `warm()` resolves, so it resolved instantly, the agent greeted
+        into a container that had never run inference, and the greeting's
+        frames arrived ~18s late. Late frames are dropped rather than played,
+        so the first reply — the one that sets the impression — was the only
+        one with audio and no lip sync, and every turn after it was fine.
+
+        Runs once per container, and returns whether it did any work. A memory
+        snapshot restore does NOT count as primed: the restored process pays
+        the autotuning again, which is why `load` leaves the flag False.
+        """
+        if getattr(self, "_primed", False):
+            return False
+
+        import subprocess
+        import time
+
+        started = time.time()
+        # Pink noise, not a tone: MuseTalk keys off Whisper features, and this
+        # has to exercise the same path a real utterance would.
+        wav = subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-f", "lavfi",
+                "-i", "anoisesrc=d=1:c=pink:r=16000:a=0.3",
+                "-ac", "1", "-ar", "16000", "-f", "wav", "pipe:1",
+            ],
+            capture_output=True,
+            check=True,
+        ).stdout
+
+        self._generate(wav, 0)
+        self._primed = True
+        print(f"✅ primed in {time.time() - started:.1f}s — ready to answer")
+        return True
 
     @modal.method()
     def generate(self, wav_bytes: bytes, sample_offset: int = 0) -> dict:

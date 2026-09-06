@@ -119,9 +119,18 @@ export function AvatarWidget() {
         {!open && (
           <span className="animate-pulse-ring absolute inset-0 rounded-full bg-accent/30" />
         )}
-        <span className="relative font-mono text-sm text-accent">
-          {open ? "✕" : "dk"}
-        </span>
+        {open ? (
+          <span className="relative font-mono text-sm text-accent">✕</span>
+        ) : (
+          // The same still the stage warms up behind, so the launcher and the
+          // avatar it opens are recognisably one person rather than a monogram
+          // that turns into a face.
+          <img
+            src="/avatar/poster.png"
+            alt=""
+            className="relative h-12 w-12 rounded-full object-cover"
+          />
+        )}
       </button>
     </div>
   );
