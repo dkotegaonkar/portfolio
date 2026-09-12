@@ -142,6 +142,7 @@ const BUTTON_COPY: Record<AgentState, string> = {
   preparing: "Warming up the avatar…",
   listening: "End conversation",
   speaking: "End conversation",
+  thinking: "End conversation",
   error: "Try again",
 };
 

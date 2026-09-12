@@ -1,0 +1,13 @@
+{
+  "type": "service_account",
+  "project_id": "project-95ea4c6a-bc9f-4cf7-9a8",
+  "private_key_id": "32b27c4ce2a0f10fe8178b6e43542e5884797250",
+  "private_key": "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCu5QkuCabvdS5H\nkXooXU58dxFheLkHYL8V0FwTYDE0TxXyiHFZOKZ5MAagiwyuHLPmHNmiodltd3bV\nivhiBxmu+5/vJbUvlftIibd3Fc8zMAB451hNaa6YZgUhoMe8R0A7+YOuDqTZkRwm\n+EPeumeQlbfGaWFzTUCMcMQnrJ7ZeHyilloT7tYlCvyNusZBU2ynJatzbIaTRUSq\nf+6ihSu6vr6WhMN8H+oGYqftsswCBZPo+7gXJeTiyxGMB65rGAJv4y5MBLyacqbo\nXqXc8CrwJ/IoifT/X9ZUXFVMJwrWfQVA/z7CO5dHfHJdtmnWoPcm/PjvoUtHIbWR\nLHGXLFdXAgMBAAECggEAMIVuZI1c+PYjnstnfqdUTQejlM0vWDKpEN47jUyUmhSO\n3Diqabxjwx9l10h8fhmMd3ztjEcm0U3hdCEYA+pAX+GDX4+wksEjc95xPeKZF3Rr\nzR8xylhVjgZPyiKXB08lLP5uX+3EInA1xUH/Yl2Iuf4vfCZkWN7H1665XOBxOZfU\nXZZrYnk0ikVTM5cWVEjEFq9J38mHp7QWFm7a2+WDIB9cQEVu/ouVelGz/edc8GCa\nu4ocwZvMMFJuL6+BwBiiHjQIm2YOacBwmCbQwdr+36lx5YUIEBSuXG+ZeDSCJPFz\nCe85rOxjZ5G5smJSkh1M2ktSjDMMA93ew7Zr3yUN0QKBgQDX3Ox13Qwy3/6eS6tY\noyY/QcgswvX5xPAEm09Q0nyM2RDuKG0sn8yxiLYzQd9OklohO/TPGfc6z1zFi5XB\nnaZW875ICw8MmvEqQc8abu65bXsdGwiU8XsHx+hXhgoc1v+PLx6UXh1ogL7X9d4a\nqKT238vvBnpwHrR2BvJ6p9vwowKBgQDPagVXLY5en6sOPk+a9sBkHjbhShxj9P/8\nTLvZGz4465zM6k8hb1a9hM9BvF1uvZDgsaIfUCINOX57R7/vdIKedp9pNFW2/ACC\nslb8tPGF3FTIc6fgG+gm0EpYK1j2Fmr15T2gVgJMy5F1g86qTF7bMoxK4ceWt4k6\n5kOLdI2FvQKBgBXeBHpAJU82D8YbZkU5adN4p32ZVm+x+pqM3TET0Zg3GRb3M3AU\n1Bib/9EbeDKucsDxIPCl8bycawp8BHSzsrkWQg1sSV7+hzW/qupDmJ1iMNmW9nyY\nJd1469mJ85ZOVV88570h95qxiCO6fYB32xZDP5Z8MoUPJzrZo1C3lnk/AoGBAKqC\nSemk9cksEX8gEmkeOIMVo6AJQNWbb2WF31dXYguBBeIfLPYbhX8/UvKDW3vSMuvE\nm7aKNbQRc7z8+vhrG4YRlnLyJxTKjdDjs0cDqRmWS8yN55AA4RQnXzakS/nh7ARB\ndCv/CN0A7I9iz96H8eLY5yQX//AS6amV6ikWo9ExAoGAYaZ1dvNfms9GsCX4r0Tm\nTGdY3RAjN7rdsnV4eJe1SPA84hwTthVe7me7bftmT5my92s9xi7tn828KzgfDzdt\nqF4yH4HJKM/g1cXDgVVrFVkSH9GkJFNr5bGaF5JgwxqdtGaSRbluo4dWJZkxVv2E\n4AvRoTCPMVDAUcGiIh75uS4=\n-----END PRIVATE KEY-----\n",
+  "client_email": "dhruv-portfolio@project-95ea4c6a-bc9f-4cf7-9a8.iam.gserviceaccount.com",
+  "client_id": "111797557293445520951",
+  "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+  "token_uri": "https://oauth2.googleapis.com/token",
+  "auth_provider_x509_cert_url": "https://www.googleapis.com/oauth2/v1/certs",
+  "client_x509_cert_url": "https://www.googleapis.com/robot/v1/metadata/x509/dhruv-portfolio%40project-95ea4c6a-bc9f-4cf7-9a8.iam.gserviceaccount.com",
+  "universe_domain": "googleapis.com"
+}
