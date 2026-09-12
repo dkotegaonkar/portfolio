@@ -459,12 +459,14 @@ def prepare_avatar(
 #   dhruv-hg2  HeyGen export, full-frame 1946x1064, 19.7s, talks throughout
 #   dhruv-sil  silent take, 15s, mouth closed and blinking throughout, the
 #              footage letterboxed inside a 2880x1578 screen recording
-#              — current
+#   dhruv-beach  beach take, 1209x1576 portrait inside a 2880x1578 screen
+#              recording. Only 6.6s-12.2s is usable: it opens on a frozen
+#              frame and starts speaking at 12.24s — current
 #
 # `modal volume ls avatar-media avatars` lists what is prepared. The env var is
 # only read locally; Modal containers do not inherit the shell environment, so
 # the default is what actually takes effect in the deployment.
-AVATAR_ID = os.environ.get("AVATAR_ID", "dhruv-silent")
+AVATAR_ID = os.environ.get("AVATAR_ID", "dhruv-beach")
 
 FRAME_SIZE = int(os.environ.get("AVATAR_FRAME_SIZE", 320))
 
