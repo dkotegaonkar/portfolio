@@ -1,3 +1,5 @@
+import { Type, type FunctionDeclaration } from '@google/genai';
+
 /**
  * The agent's persona and the limits it runs under.
  *
@@ -137,3 +139,53 @@ export const SESSION_LIMITS = {
   /** Simultaneous browser conversations across all visitors. */
   maxConcurrent: Number(process.env.MAX_CONCURRENT_SESSIONS ?? 3),
 } as const;
+
+/**
+ * The one tool the agent has.
+ *
+ * Everything in SYSTEM_INSTRUCTION above is resume-level: true, but shallow.
+ * The corpus behind this tool is the commit history of the four Mple.AI
+ * repositories turned into prose — which module Dhruv owned, why a bug was
+ * hard, what a specific month looked like. That is what an engineer on the
+ * other end of this conversation actually wants, and there is far too much of
+ * it to put in a prompt.
+ *
+ * The description is written to discourage reflexive calls. Live API function
+ * calls block generation, so a tool call the agent didn't need is a silence the
+ * visitor hears.
+ */
+export const SEARCH_WORK_HISTORY_TOOL: FunctionDeclaration = {
+  name: 'search_work_history',
+  description: [
+    "Search Dhruv's detailed engineering history at Mple.AI — the systems he",
+    'built, the bugs he fixed, the technical decisions behind them, and what he',
+    'worked on in any given month between September 2025 and September 2026.',
+    '',
+    'Call this when the visitor asks something specific that the facts you',
+    'already have do not cover: how a system works, why a decision was made,',
+    'what a particular project involved, what he did at a point in time, or for',
+    'a concrete example of a hard problem.',
+    '',
+    'Do NOT call this for his contact details, education, earlier roles, or the',
+    'skills list — you already have all of that. Do not call it twice for the',
+    'same question. While it runs you cannot speak, so do not call it on small',
+    'talk.',
+    '',
+    'Lookup takes about a second, and you are silent for all of it. So say a',
+    'short, natural bridging phrase out loud FIRST — "let me think", "one',
+    'second" — and call the tool in the same turn. Never go silent into it.',
+  ].join('\n'),
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      query: {
+        type: Type.STRING,
+        description:
+          'What to look up, as a full question or topic in plain English — ' +
+          'for example "how did he reduce call setup latency" or "what did ' +
+          'he build in March 2026". Use the visitor\'s own wording where you can.',
+      },
+    },
+    required: ['query'],
+  },
+};

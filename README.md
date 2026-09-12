@@ -7,8 +7,9 @@ Personal portfolio with a real-time conversational agent: visitors can talk to
 
 ```
 portfolio/
-├── frontend/   Next.js 15 (App Router, TS, Tailwind)  → Vercel
-└── backend/    NestJS (WebSocket gateway)             → Koyeb / Fly
+├── frontend/         Next.js 15 (App Router, TS, Tailwind)  → Vercel
+├── backend/          NestJS (WebSocket gateway)             → Koyeb / Fly
+└── knowledge-base/   Markdown corpus → GCS → Vertex AI RAG
 ```
 
 A third service (`avatar/`, Python + MuseTalk on Modal GPU) gets added at the
@@ -49,6 +50,54 @@ MuseTalk runs out-of-process (Python/GPU), so audio is the master clock:
 every audio chunk and video frame carries a `sampleOffset`; the browser drives
 playback from `AudioContext.currentTime` and renders the frame whose offset is
 at or before the current position. Late frames drop rather than drift.
+
+## Knowledge base (RAG)
+
+The system prompt holds resume-level facts. Anything deeper — how a system
+works, why a decision was made, what a given month looked like — lives in a
+Vertex AI RAG corpus the agent queries through a `search_work_history` tool.
+
+`knowledge-base/` is 20 markdown documents generated from Dhruv's commit history
+across `mple-nestjs`, `mple-admin`, `mple-frontend` and `mple-result-processing`
+(Sept 2025 – Sept 2026; 1,169 commits). Topic docs cover each system he built,
+plus a month-by-month timeline, spoken-form interview answers, and a per-repo
+commit index.
+
+```bash
+cd backend
+pnpm kb:sync                       # upload to GCS + import into the corpus
+pnpm kb:sync -- --upload           # upload only
+pnpm kb:query "what is strict audio"   # query it the way the tool does
+```
+
+`kb:sync` is idempotent — regenerate the docs, run it again, and Vertex replaces
+files with the same display name rather than duplicating them. It prints the
+corpus id to put in `RAG_CORPUS_ID`.
+
+| | |
+|---|---|
+| Bucket | `gs://dhruv-portfolio-kb/knowledge-base/` (us-central1) |
+| Corpus | `dhruv-work-history`, Vertex AI RAG Engine, us-central1 |
+| Embeddings | `text-embedding-005`, 1024-token chunks, 200-token overlap |
+| Retrieval | `:retrieveContexts`, topK 4, ~700ms–1.3s warm |
+
+Two setup steps the API will not do for you, both one-time and both already done
+on this project: RAG Engine must be in **serverless** mode in us-central1
+(`ragEngineConfig.ragManagedDbConfig.serverless`) because Spanner mode there is
+allowlist-only, and the **Vector Search API** must be enabled.
+
+Leaving `RAG_CORPUS_ID` blank is supported — the tool is then not declared at
+all, and the agent runs on the system prompt alone.
+
+### Why the agent says "let me think"
+
+Live API function calls are synchronous: generation is blocked until the tool
+returns, and ~1s of retrieval is audible dead air. Two mitigations. The tool
+description tells the model to speak a short bridging phrase *before* calling
+it, in the same turn. And the gateway sends a `{ type: 'thinking' }` frame the
+moment a tool call starts, so the avatar shows activity instead of freezing;
+the client falls back to `listening` after 10s in case the tool response never
+produces a turn.
 
 ## Getting started
 

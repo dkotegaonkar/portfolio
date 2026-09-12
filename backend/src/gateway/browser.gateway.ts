@@ -11,9 +11,11 @@ import { WebSocket, WebSocketServer } from 'ws';
 import {
   AGENT_MODEL,
   AGENT_VOICE,
+  SEARCH_WORK_HISTORY_TOOL,
   SESSION_LIMITS,
   SYSTEM_INSTRUCTION,
 } from '../agent/agent.config';
+import { RagClient } from '../rag/rag.client';
 import { GeminiSession, OUTPUT_SAMPLE_RATE } from '../gemini/gemini-session';
 import { AvatarClient } from '../avatar/avatar.client';
 import { allowedOrigins } from '../main';
@@ -60,6 +62,8 @@ type ServerEvent =
   | { type: 'preparing' }
   | { type: 'ready' }
   | { type: 'state'; state: 'listening' | 'speaking'; turn: number }
+  /** Agent is blocked on a tool call and cannot speak until it returns. */
+  | { type: 'thinking' }
   | { type: 'transcript'; role: 'user' | 'agent'; text: string }
   | { type: 'interrupted' }
   | { type: 'closed'; reason: string }
@@ -70,6 +74,8 @@ export class BrowserGateway
   implements OnApplicationBootstrap, OnApplicationShutdown
 {
   private readonly logger = new Logger(BrowserGateway.name);
+  /** Shared across sessions so the access token is minted once, not per visitor. */
+  private readonly rag = new RagClient();
   private wss?: WebSocketServer;
   private active = 0;
 
@@ -136,6 +142,9 @@ export class BrowserGateway
       model: AGENT_MODEL,
       voice: AGENT_VOICE,
       systemInstruction: SYSTEM_INSTRUCTION,
+      // Omit the tool entirely when there is no corpus, rather than declaring
+      // one that can only ever return nothing.
+      ...(this.rag.configured ? { tools: [SEARCH_WORK_HISTORY_TOOL] } : {}),
     });
 
     const avatar = new AvatarClient();
@@ -189,6 +198,62 @@ export class BrowserGateway
         // silence and left wondering whether their microphone works.
         session.sendText('The visitor just connected. Greet them.');
       });
+    });
+
+    session.on('toolCall', (calls) => {
+      // Generation is blocked until every call gets a response, so each one
+      // must be answered — including names we don't recognise.
+      void (async () => {
+        const responses = await Promise.all(
+          calls.map(async (call) => {
+            if (call.name !== SEARCH_WORK_HISTORY_TOOL.name) {
+              return { id: call.id, name: call.name, response: { error: 'unknown tool' } };
+            }
+
+            const query = String(call.args?.query ?? '');
+            // Retrieval runs 700ms-1.3s and generation is blocked for all of
+            // it, so tell the client to show something rather than letting the
+            // avatar sit frozen mid-conversation.
+            this.send(ws, { type: 'thinking' });
+            const started = Date.now();
+            const chunks = await this.rag.search(query);
+            this.logger.log(
+              `search_work_history(${JSON.stringify(query)}) -> ` +
+                `${chunks.length} chunks in ${Date.now() - started}ms`,
+            );
+
+            // Tell the model plainly when there is nothing, so it says it
+            // doesn't know instead of filling the gap.
+            if (chunks.length === 0) {
+              return {
+                id: call.id,
+                name: call.name,
+                response: {
+                  found: false,
+                  instruction:
+                    'Nothing in the knowledge base covers this. Say you would ' +
+                    'rather he answer it directly, and offer to take their email.',
+                },
+              };
+            }
+
+            return {
+              id: call.id,
+              name: call.name,
+              response: {
+                found: true,
+                instruction:
+                  'Answer from these excerpts only, in two or three spoken ' +
+                  'sentences. Do not read them out or list them.',
+                excerpts: chunks.map((c) => ({ source: c.source, text: c.text })),
+              },
+            };
+          }),
+        );
+
+        if (closed) return;
+        session.sendToolResponse(responses);
+      })();
     });
 
     session.on('aiStartSpeaking', () => {

@@ -40,6 +40,13 @@ const GATE_VIDEO_SECONDS =
  */
 const GATE_TIMEOUT_MS = 6000;
 
+/**
+ * Ceiling on how long the agent may sit in "thinking". Retrieval is about a
+ * second; anything past this means the tool response never produced a turn,
+ * and a frozen avatar reads as a hung page.
+ */
+const THINKING_TIMEOUT_MS = 10_000;
+
 /** Small cushion so the first buffer is scheduled in the future, not the past. */
 const GATE_START_EPSILON = 0.08;
 
@@ -74,6 +81,8 @@ export type AgentState =
   | "preparing"
   | "listening"
   | "speaking"
+  /** Blocked on a tool call — the agent cannot speak until it returns. */
+  | "thinking"
   | "error";
 
 export type AgentTranscript = { role: "user" | "agent"; text: string };
@@ -88,6 +97,7 @@ type ServerEvent =
   | { type: "preparing" }
   | { type: "ready" }
   | { type: "state"; state: "listening" | "speaking"; turn: number }
+  | { type: "thinking" }
   | { type: "transcript"; role: "user" | "agent"; text: string }
   | { type: "interrupted" }
   | { type: "closed"; reason: string }
@@ -110,6 +120,7 @@ export class AgentClient {
   private worklet: AudioWorkletNode | null = null;
   /** Mirrors the last state pushed to the handler, so the mic gate can read it. */
   private state: AgentState = "idle";
+  private thinkingTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Sources already scheduled, kept so barge-in can cancel them. */
   private scheduled: AudioBufferSourceNode[] = [];
@@ -290,6 +301,17 @@ export class AgentClient {
         } else {
           this.endTurnWhenDrained();
         }
+        break;
+      case "thinking":
+        // Retrieval is ~1s of blocked generation. Show it rather than leaving
+        // the avatar frozen, and guard against the model never coming back —
+        // a stuck "thinking" reads as a hung page.
+        this.setState("thinking");
+        if (this.thinkingTimer) clearTimeout(this.thinkingTimer);
+        this.thinkingTimer = setTimeout(() => {
+          this.thinkingTimer = null;
+          if (this.state === "thinking") this.setState("listening");
+        }, THINKING_TIMEOUT_MS);
         break;
       case "transcript":
         this.handlers.onTranscript?.({ role: event.role, text: event.text });
@@ -574,6 +596,10 @@ export class AgentClient {
   }
 
   private setState(state: AgentState): void {
+    if (state !== "thinking" && this.thinkingTimer) {
+      clearTimeout(this.thinkingTimer);
+      this.thinkingTimer = null;
+    }
     this.state = state;
     this.handlers.onState?.(state);
   }
