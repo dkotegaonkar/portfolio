@@ -61,7 +61,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: check
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Deploy only from the "Run workflow" button, and only from main
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     # Never run two deploys against the box at once; queue instead of cancelling
     concurrency:
       group: backend-deploy
