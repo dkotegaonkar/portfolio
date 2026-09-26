@@ -207,10 +207,15 @@ export class BrowserGateway
         const responses = await Promise.all(
           calls.map(async (call) => {
             if (call.name !== SEARCH_WORK_HISTORY_TOOL.name) {
-              return { id: call.id, name: call.name, response: { error: 'unknown tool' } };
+              return {
+                id: call.id,
+                name: call.name,
+                response: { error: 'unknown tool' },
+              };
             }
 
-            const query = String(call.args?.query ?? '');
+            const rawQuery = call.args?.query;
+            const query = typeof rawQuery === 'string' ? rawQuery : '';
             // Retrieval runs 700ms-1.3s and generation is blocked for all of
             // it, so tell the client to show something rather than letting the
             // avatar sit frozen mid-conversation.
@@ -245,7 +250,10 @@ export class BrowserGateway
                 instruction:
                   'Answer from these excerpts only, in two or three spoken ' +
                   'sentences. Do not read them out or list them.',
-                excerpts: chunks.map((c) => ({ source: c.source, text: c.text })),
+                excerpts: chunks.map((c) => ({
+                  source: c.source,
+                  text: c.text,
+                })),
               },
             };
           }),

@@ -66,7 +66,8 @@ export class RagClient {
   }
 
   private async accessToken(): Promise<string> {
-    if (this.token && Date.now() < this.token.expiresAt) return this.token.value;
+    if (this.token && Date.now() < this.token.expiresAt)
+      return this.token.value;
     const client = await this.auth.getClient();
     const { token, res } = await client.getAccessToken();
     if (!token) throw new Error('no access token');
@@ -116,7 +117,9 @@ export class RagClient {
         .filter((c) => c.text)
         .map((c) => ({
           source:
-            c.sourceDisplayName ?? c.sourceUri?.split('/').pop() ?? 'knowledge base',
+            c.sourceDisplayName ??
+            c.sourceUri?.split('/').pop() ??
+            'knowledge base',
           text: c.text as string,
           distance: c.distance,
         }));
