@@ -35,7 +35,9 @@ async function main(): Promise<void> {
 
   const rag = new RagClient();
   if (!rag.configured) {
-    console.error('❌ GCP_PROJECT_ID or RAG_CORPUS_ID is not set in backend/.env');
+    console.error(
+      '❌ GCP_PROJECT_ID or RAG_CORPUS_ID is not set in backend/.env',
+    );
     process.exit(1);
   }
 
@@ -46,7 +48,9 @@ async function main(): Promise<void> {
   console.log(`\n"${query}"`);
   console.log(`${chunks.length} chunks in ${elapsed}ms\n`);
   for (const chunk of chunks) {
-    console.log(`── ${chunk.source}${chunk.distance !== undefined ? `  (distance ${chunk.distance.toFixed(3)})` : ''}`);
+    console.log(
+      `── ${chunk.source}${chunk.distance !== undefined ? `  (distance ${chunk.distance.toFixed(3)})` : ''}`,
+    );
     console.log(`${chunk.text.slice(0, 400).replace(/\n+/g, ' ')}…\n`);
   }
 }

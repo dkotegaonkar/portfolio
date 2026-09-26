@@ -77,7 +77,8 @@ async function call<T>(
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   const text = await response.text();
-  if (!response.ok) throw new Error(`${method} ${url}\n${response.status} ${text}`);
+  if (!response.ok)
+    throw new Error(`${method} ${url}\n${response.status} ${text}`);
   return (text ? JSON.parse(text) : {}) as T;
 }
 
@@ -135,7 +136,7 @@ async function findOrCreateCorpus(): Promise<string> {
     {
       displayName: CORPUS_NAME,
       description:
-        "Engineering work history of Dhruv Kotegaonkar at Mple.AI, derived from " +
+        'Engineering work history of Dhruv Kotegaonkar at Mple.AI, derived from ' +
         'commit history across mple-nestjs, mple-admin, mple-frontend and ' +
         'mple-result-processing (Sept 2025 – Sept 2026).',
       vectorDbConfig: {
