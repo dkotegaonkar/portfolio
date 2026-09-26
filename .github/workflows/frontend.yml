@@ -49,8 +49,9 @@ jobs:
       - name: Lint
         run: pnpm run lint
 
+      # LayoutProps/PageProps are generated into .next/types, which a fresh checkout lacks
       - name: Typecheck
-        run: pnpm exec tsc --noEmit
+        run: pnpm exec next typegen && pnpm exec tsc --noEmit
 
       # Vercel does the real deploy; this only proves the build passes.
       # Every NEXT_PUBLIC_* value has a fallback, so no env is needed here.
