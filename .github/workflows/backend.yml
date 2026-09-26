@@ -1,0 +1,151 @@
+name: Backend
+
+on:
+  pull_request:
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - ".github/workflows/backend.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: backend
+
+jobs:
+  check:
+    name: Lint, Test & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: backend/package.json
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: backend/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # `pnpm run lint` passes --fix, which would rewrite files instead of failing
+      - name: Lint
+        run: pnpm exec eslint "{src,apps,libs,test}/**/*.ts"
+
+      - name: Test
+        run: pnpm test --ci
+
+      - name: Build
+        run: pnpm run build
+
+  deploy:
+    name: Deploy to EC2
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Never run two deploys against the box at once; queue instead of cancelling
+    concurrency:
+      group: backend-deploy
+      cancel-in-progress: false
+
+    env:
+      AWS_REGION: us-east-1
+
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # Port 22 stays closed to the internet; open it to this runner only for the deploy
+      - name: Allow runner IP on port 22
+        id: runner_ip
+        working-directory: .
+        env:
+          SG_ID: ${{ secrets.EC2_SECURITY_GROUP_ID }}
+        run: |
+          IP=$(curl -fsS https://checkip.amazonaws.com)
+          echo "ip=$IP" >> "$GITHUB_OUTPUT"
+          aws ec2 authorize-security-group-ingress \
+            --group-id "$SG_ID" \
+            --ip-permissions "IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=$IP/32,Description=github-actions-deploy}]"
+
+      - name: Configure SSH
+        working-directory: .
+        env:
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$EC2_SSH_KEY" > ~/.ssh/ec2
+          chmod 600 ~/.ssh/ec2
+          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
+
+      # Same steps as "Updating later" in DEPLOY.md
+      - name: Pull, build and restart
+        working-directory: .
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          ssh -i ~/.ssh/ec2 "$EC2_USER@$EC2_HOST" 'bash -s' <<'EOF'
+          set -euo pipefail
+          cd /opt/portfolio
+          git pull --ff-only origin main
+          cd backend
+          pnpm install --frozen-lockfile
+          pnpm run build
+          sudo systemctl restart portfolio-gateway
+          EOF
+
+      - name: Health check
+        working-directory: .
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          ssh -i ~/.ssh/ec2 "$EC2_USER@$EC2_HOST" 'bash -s' <<'EOF'
+          for i in $(seq 1 12); do
+            if curl -fsS -o /dev/null http://127.0.0.1:8080/; then
+              echo "gateway is up"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "gateway did not come up after restart" >&2
+          sudo journalctl -u portfolio-gateway -n 50 --no-pager >&2
+          exit 1
+          EOF
+
+      # Runs even if the deploy failed or was cancelled, so the hole never stays open
+      - name: Remove runner IP from port 22
+        if: always() && steps.runner_ip.outputs.ip != ''
+        working-directory: .
+        env:
+          SG_ID: ${{ secrets.EC2_SECURITY_GROUP_ID }}
+          IP: ${{ steps.runner_ip.outputs.ip }}
+        run: |
+          aws ec2 revoke-security-group-ingress \
+            --group-id "$SG_ID" \
+            --protocol tcp --port 22 --cidr "$IP/32"
