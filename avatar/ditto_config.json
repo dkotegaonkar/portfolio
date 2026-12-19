@@ -6,10 +6,8 @@
   "view_x": 144,
   "view_y": 0,
   "view_side": 760,
-  "emo": [
-    4
-  ],
-  "expression_scale": 0.8,
+  "emo": [],
+  "expression_scale": 1.0,
   "lip_strength": 1.0,
   "head_scale": 1.0,
   "translation_scale": 1.0,
