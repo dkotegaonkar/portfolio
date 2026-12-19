@@ -1,9 +1,15 @@
 import { Logger } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 
 /**
- * Client for the MuseTalk service on Modal.
+ * Client for the avatar service on Modal (Ditto, see avatar/ditto_app.py).
  *
- * Gemini emits speech in small chunks; MuseTalk wants a chunk big enough to be
+ * Ditto is a streaming model: each chunk's motion depends on the audio before
+ * it, so the service keeps one stream per agent turn. That is why requests
+ * carry this connection's `session` id, and why the end of a turn is sent as
+ * an explicit `final=1` request, even when there is no audio left to send.
+ *
+ * Gemini emits speech in small chunks; the service wants a chunk big enough to be
  * worth a round trip. This buffers audio until CHUNK_SECONDS has accumulated,
  * ships it, and hands back JPEG frames tagged with the sample offset they
  * belong to.
@@ -21,30 +27,18 @@ const OUTPUT_SAMPLE_RATE = 24_000;
  * frames take over at the start of a turn, so shorter is better for the seam —
  * but each request has fixed overhead, and too short starves the GPU.
  */
-// 1s, not 2s. This value directly sets how far ahead the CLIENT must schedule
-// audio, because frames for a chunk cannot exist until the whole chunk has
-// been accumulated AND round-tripped:
+// This sets how far ahead the CLIENT must hold audio, because frames for a
+// chunk cannot exist until the whole chunk has been accumulated AND
+// round-tripped:
 //
 //     required sync lead  =  CHUNK_SECONDS + round trip
 //
-// Measured from India to Modal in the US:
-//
-//     chunk   round trip   required lead
-//     0.5s      ~2.0s          ~2.5s
-//     1.0s      ~2.9s          ~3.9s
-//     2.0s      ~3.5s          ~5.5s
-//
-// At 2s the lead needed to be 5.5s while the client used 4.5s, so every
-// chunk's frames landed after the audio they belonged to. The frame buffer
-// dropped them as stale in a burst — the mouth raced through a second of
-// movement and then starved. Shrinking the chunk shrinks the lead, because
-// only part of the round trip is fixed overhead.
-//
-// Not smaller than 1s: GPU headroom is ample either way (390ms per 1s chunk),
-// but each request carries ~2s of fixed cost, so halving again buys ~1.4s of
-// lead at the price of doubling the number of chances to hit a slow request.
+// 1s suited MuseTalk, which was stateless and paid ~2s of fixed cost per
+// request from India. Ditto streams (it works in 200ms hops and keeps state
+// between requests), and the gateway now sits in us-east1 next to Modal, so a
+// small chunk costs little and cuts the wait before a reply is heard.
 // See NEXT_PUBLIC_AVATAR_SYNC_DELAY_MS in frontend/src/lib/agentClient.ts.
-const CHUNK_SECONDS = 1.0;
+const CHUNK_SECONDS = Number(process.env.AVATAR_CHUNK_SECONDS ?? 0.4);
 
 /**
  * Cold start is ~78s measured end to end: ~30s to pull the image and load the
@@ -57,12 +51,12 @@ const CHUNK_SECONDS = 1.0;
  * from lip sync being broken.
  */
 const WARM_TIMEOUT_MS = 150_000;
-const CHUNK_BYTES = OUTPUT_SAMPLE_RATE * 2 * CHUNK_SECONDS;
+const CHUNK_BYTES = Math.round(OUTPUT_SAMPLE_RATE * CHUNK_SECONDS) * 2;
 
 /**
  * One repainted region, plus where it belongs.
  *
- * The service sends only the area MuseTalk actually changes; the browser
+ * The service sends a region to repaint (Ditto: always the whole box); the browser
  * composites it over the source frame named by `cycleIdx`. See PATCH_MODE in
  * avatar/modal_app.py.
  */
@@ -104,6 +98,9 @@ export class AvatarClient {
    * all and the second arrive 1-2s late.
    */
   private readonly inFlight = new Set<AbortController>();
+
+  /** Identifies this visitor's stream to the avatar service. */
+  private readonly session = randomUUID();
 
   /** Audio accumulated but not yet worth a round trip. */
   private pending: Buffer[] = [];
@@ -247,37 +244,22 @@ export class AvatarClient {
     }
   }
 
-  /** Flush a partial buffer at end of turn so the last words still animate. */
-  /**
-   * Minimum tail worth a round trip.
-   *
-   * A very short remainder yields at most a frame or two, and the service has
-   * returned 500 on sub-100ms clips — Whisper feature extraction has nothing
-   * to chunk. Holding the last sliver back costs an imperceptible amount of
-   * mouth movement and removes a failure mode from the end of every turn.
-   */
-  private static readonly MIN_FLUSH_BYTES = OUTPUT_SAMPLE_RATE * 2 * 0.15;
-
+  /** Flush the turn's tail and drain the stream, so the last words still animate. */
   async flush(): Promise<AvatarFrames | null> {
-    if (!this.enabled || this.pendingBytes === 0) return null;
-    if (this.pendingBytes < AvatarClient.MIN_FLUSH_BYTES) {
-      this.logger.log(
-        `flush skipped: ${this.pendingBytes} bytes is below the ` +
-          `${AvatarClient.MIN_FLUSH_BYTES} byte floor`,
-      );
-      this.pending = [];
-      this.pendingBytes = 0;
-      return null;
-    }
+    if (!this.enabled) return null;
+    // Nothing was spoken this turn, so the service never opened a stream.
+    if (this.nextOffset === 0) return null;
 
+    // Sent even when empty: `final` is what tells Ditto to drain the frames
+    // still inside its pipeline, which is the last ~half second of the turn.
     const audio = Buffer.concat(this.pending);
-    const offset = this.pendingOffset;
+    const offset = this.pendingBytes > 0 ? this.pendingOffset : this.nextOffset;
     this.pending = [];
     this.pendingBytes = 0;
 
     try {
       const started = Date.now();
-      const result = await this.generate(audio, offset);
+      const result = await this.generate(audio, offset, true);
       this.logger.log(
         `flush ${result.patches.length} patches @${offset} — ${Date.now() - started}ms`,
       );
@@ -292,6 +274,7 @@ export class AvatarClient {
   private async generate(
     pcm24k: Buffer,
     sampleOffset: number,
+    final = false,
   ): Promise<AvatarFrames> {
     const controller = new AbortController();
     this.inFlight.add(controller);
@@ -299,7 +282,8 @@ export class AvatarClient {
     let response: Response;
     try {
       response = await fetch(
-        `${this.endpoint}/generate?offset=${sampleOffset}`,
+        `${this.endpoint}/generate?offset=${sampleOffset}` +
+          `&session=${this.session}${final ? '&final=1' : ''}`,
         {
           method: 'POST',
           headers: {
@@ -314,6 +298,12 @@ export class AvatarClient {
       this.inFlight.delete(controller);
     }
 
+    if (response.status === 409) {
+      // The service has moved on from this turn: a stale chunk, not a fault.
+      const abandoned = new Error('stale chunk');
+      abandoned.name = 'AbortError';
+      throw abandoned;
+    }
     if (!response.ok) {
       throw new Error(`avatar service ${response.status}`);
     }
@@ -369,9 +359,8 @@ export class AvatarClient {
 /**
  * Wrap raw PCM16 mono in a 44-byte WAV header.
  *
- * MuseTalk loads audio with librosa, which resamples to 16kHz itself — so we
- * send the native 24kHz rather than downsampling here. Its resampler is better
- * than anything worth hand-rolling, and it keeps this file free of DSP.
+ * The service resamples to Ditto's 16kHz itself, so we send the native 24kHz
+ * rather than downsampling here and keep this file free of DSP.
  */
 function wrapWav(pcm: Buffer, sampleRate: number): Buffer {
   const header = Buffer.alloc(44);

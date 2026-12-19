@@ -30,9 +30,13 @@ export const INPUT_SAMPLE_RATE = 16_000;
  *
  * NEXT_PUBLIC_AVATAR_SYNC_DELAY_MS=0 disables the gate: audio plays the
  * instant it arrives and only long replies get lip sync.
+ *
+ * 600ms, down from 1500ms for MuseTalk: Ditto streams steadily once started,
+ * so a small buffer is enough. Measured on Cloud Run + Modal L40S, 0.6s gave
+ * zero late frames and starts the reply ~0.5s sooner than 1.5s did.
  */
 const GATE_VIDEO_SECONDS =
-  Number(process.env.NEXT_PUBLIC_AVATAR_SYNC_DELAY_MS ?? 1500) / 1000;
+  Number(process.env.NEXT_PUBLIC_AVATAR_SYNC_DELAY_MS ?? 600) / 1000;
 
 /**
  * Give up waiting and play anyway. The avatar is a nicety; a visitor sitting

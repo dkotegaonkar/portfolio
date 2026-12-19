@@ -1,4 +1,4 @@
-import { Type, type FunctionDeclaration } from '@google/genai';
+import { Behavior, Type, type FunctionDeclaration } from '@google/genai';
 
 /**
  * The agent's persona and the limits it runs under.
@@ -14,8 +14,7 @@ import { Type, type FunctionDeclaration } from '@google/genai';
  */
 export const AGENT_VOICE = process.env.GEMINI_VOICE ?? 'Orus';
 
-export const AGENT_MODEL =
-  process.env.GEMINI_LIVE_MODEL ?? 'gemini-3.1-flash-live-preview';
+export const AGENT_MODEL = process.env.GEMINI_LIVE_MODEL ?? 'gemini-live-1';
 
 /**
  * Facts below are taken from Dhruv's resume and are the authoritative version.
@@ -156,6 +155,11 @@ export const SESSION_LIMITS = {
  */
 export const SEARCH_WORK_HISTORY_TOOL: FunctionDeclaration = {
   name: 'search_work_history',
+  // gemini-live-1 defaults to NON_BLOCKING. The description and the gateway's
+  // `thinking` frame are built around the model going quiet until the result
+  // is back, so ask for that explicitly. BLOCKING is only allowed while
+  // thinkingLevel is 'minimal', which gemini-session.ts pins.
+  behavior: Behavior.BLOCKING,
   description: [
     "Search Dhruv's detailed engineering history at Mple.AI — the systems he",
     'built, the bugs he fixed, the technical decisions behind them, and what he',

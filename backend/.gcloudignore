@@ -1,0 +1,14 @@
+# What `gcloud builds submit` uploads. Without this file gcloud falls back to
+# .gitignore, which would upload google.json (it is tracked in git).
+.gcloudignore
+.git
+node_modules
+dist
+coverage
+test
+.env
+.env.*
+!.env.example
+google.json
+*.pem
+*.md

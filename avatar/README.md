@@ -1,4 +1,10 @@
-# Avatar service — MuseTalk on Modal
+# Avatar service — Ditto on Modal
+
+> **The live service is now `ditto_app.py`** (Ditto, one photo, L40S). Deploy
+> steps are in [DEPLOY.md](../DEPLOY.md). The rest of this file documents the
+> previous MuseTalk service in `modal_app.py`, kept for reference.
+
+## MuseTalk (previous)
 
 Lip-syncs a source video of me against the agent's audio stream, and returns
 frames the site renders.

@@ -36,7 +36,7 @@ const TIMEOUT_MS = 30_000;
 async function main(): Promise<void> {
   const env = { ...loadEnv(), ...process.env };
   const apiKey = env.GEMINI_API_KEY;
-  const model = env.GEMINI_LIVE_MODEL ?? 'gemini-3.1-flash-live-preview';
+  const model = env.GEMINI_LIVE_MODEL ?? 'gemini-live-1';
   const voice = env.GEMINI_VOICE ?? 'Kore';
 
   if (!apiKey) {

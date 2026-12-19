@@ -176,7 +176,11 @@ export class GeminiSession extends EventEmitter<GeminiSessionEvents> {
           startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
           endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
           prefixPaddingMs: this.options.prefixPaddingMs ?? 20,
-          silenceDurationMs: this.options.silenceDurationMs ?? 500,
+          // How long the visitor must be quiet before their turn ends. Every
+          // millisecond here is heard as lag before the answer.
+          silenceDurationMs:
+            this.options.silenceDurationMs ??
+            Number(process.env.VAD_SILENCE_MS ?? 350),
         },
       },
 

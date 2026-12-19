@@ -4,9 +4,12 @@ Three pieces, deployed to three places:
 
 | Piece | Goes to | Why there |
 | --- | --- | --- |
-| `avatar/` | **Modal** | Needs a CUDA GPU; scales to zero between visitors |
-| `backend/` | **Railway / Render / Fly** | Holds a WebSocket open per visitor |
+| `avatar/` | **Modal** (Ditto, L40S) | Needs a CUDA GPU; scales to zero between visitors |
+| `backend/` | **Google Cloud Run** (`dhruv-portfolio-518212`, us-east1) | Holds a WebSocket open per visitor; free tier, scales to zero |
 | `frontend/` | **Vercel** | Static Next.js build, free tier is ample |
+
+Everything is set up to cost nothing at portfolio traffic. What keeps it that
+way is listed under [Staying free](#staying-free).
 
 > **The gateway cannot go on Vercel.** It keeps a WebSocket open for the whole
 > conversation and holds per-session state. Serverless functions cannot do
@@ -19,7 +22,9 @@ last step goes back and tells the gateway about the frontend.
 
 ## 1. Avatar (Modal)
 
-Already deployed if lip sync works locally. From scratch:
+Ditto animates one photo, `avatar/source/dhruv-beach-photo.png`, so there are
+no weights to fetch into a volume and no avatar to prepare: the model and the
+photo are baked into the image.
 
 ```bash
 cd avatar
@@ -28,24 +33,124 @@ python3 -m venv .venv && ./.venv/bin/pip install modal
 
 modal secret create avatar-auth AVATAR_TOKEN=$(openssl rand -hex 24)
 
-./.venv/bin/modal run   modal_app.py::fetch_weights          # ~10GB, once
-./.venv/bin/modal run   modal_app.py::prepare_avatar --source-name <name>.mp4 --avatar-id <id>
-./.venv/bin/modal run   modal_app.py::pack_avatar   --avatar-id <id>
-./.venv/bin/modal deploy modal_app.py
+./.venv/bin/modal run    ditto_app.py::check_env     # image builds, GPU sees TensorRT
+./.venv/bin/modal run    ditto_app.py::make_assets   # poster, frames.bin, idle.mp4 -> frontend/public/avatar
+./.venv/bin/modal deploy ditto_app.py
 ```
 
-Note the printed `https://<account>--portfolio-avatar-avatar-web.modal.run`.
+Note the printed `https://<account>--portfolio-avatar-ditto-avatar-web.modal.run`.
 
-**Do not skip `pack_avatar`.** Without the bundle, a serving container reads
-thousands of frames one at a time off a network volume and takes ~16 minutes to
-become useful instead of ~42 seconds.
+### Tuning the face
+
+```bash
+cd avatar && ./.venv/bin/python tune.py     # opens http://127.0.0.1:8765
+```
+
+Every setting (framing, emotion mix, expression and head-motion strength, idle
+sway, eyes, diffusion steps, stream quality) is in `avatar/ditto_config.json`.
+The tuner renders previews on a separate Modal GPU with typed text, a mic
+recording, an audio file or silence. It shows the realtime factor, which must
+stay under 1.0 for live lip sync. **Apply to live site** saves the config,
+re-renders the idle loop and poster, and redeploys the service. Redeploy the
+frontend afterwards to ship the new idle loop and poster.
+
+Ditto is never retrained: it animates the photo with pretrained weights, and
+these settings apply at render time.
+
+To change the photo, replace the PNG, move the two crops in the tuner, then
+apply. The widget's assets and the service must come from the same photo.
+
+`modal_app.py` is the previous MuseTalk service, kept for reference.
 
 `modal app stop` **un-deploys** the app — it does not merely stop containers.
 Always `modal deploy` again afterwards.
 
 ---
 
-## 2. Gateway (Railway)
+## 2. Gateway (Cloud Run)
+
+Project `dhruv-portfolio-518212`, region `us-east1`, service
+`portfolio-gateway`. Always pass `--project`: the gcloud default on this
+machine is a work project.
+
+One-time setup (already done):
+
+- APIs: Cloud Run, Artifact Registry, Cloud Build, Secret Manager.
+- Artifact Registry repo `portfolio` (us-east1) with a cleanup policy that
+  keeps the two newest images, so storage stays under the free 0.5 GB.
+- Bucket `gs://dhruv-portfolio-518212-build-staging` (us-east1) for build
+  uploads, which deletes everything after a day.
+- Service account `portfolio-gateway@dhruv-portfolio-518212.iam.gserviceaccount.com`,
+  which can read exactly two secrets: `gemini-api-key` and `avatar-token`.
+- A ₹100 budget alert on the project, at 1%, 50% and 100%.
+
+Build and deploy:
+
+```bash
+cd backend
+P=dhruv-portfolio-518212
+IMG=us-east1-docker.pkg.dev/$P/portfolio/gateway:$(git rev-parse --short HEAD)
+
+gcloud builds submit . --project $P --tag $IMG \
+  --gcs-source-staging-dir=gs://$P-build-staging/source \
+  --gcs-log-dir=gs://$P-build-staging/logs
+
+gcloud run deploy portfolio-gateway --project $P --region us-east1 --image $IMG \
+  --service-account portfolio-gateway@$P.iam.gserviceaccount.com --allow-unauthenticated \
+  --port 8080 --cpu 1 --memory 512Mi --min-instances 0 --max-instances 1 \
+  --concurrency 10 --timeout 900 --cpu-throttling --no-cpu-boost \
+  --set-env-vars "NODE_ENV=production,FRONTEND_ORIGIN=<origins>,GEMINI_LIVE_MODEL=gemini-live-1,GEMINI_VOICE=Orus,AVATAR_ENDPOINT=<modal url>" \
+  --set-secrets "GEMINI_API_KEY=gemini-api-key:latest,AVATAR_TOKEN=avatar-token:latest"
+```
+
+`backend/.gcloudignore` decides what the build uploads. Without it gcloud
+falls back to `.gitignore`, which would upload `google.json`.
+
+The flags that matter:
+
+| Flag | Why |
+| --- | --- |
+| `--timeout 900` | The default is 300s, the same as the session cap, so sessions would be cut exactly at the limit |
+| `--min-instances 0` | Nothing runs, or bills, between visitors. The first visitor after idle waits ~1s for startup |
+| `--max-instances 1` | Hard cost ceiling; `MAX_CONCURRENT_SESSIONS` (3) is enforced in-process |
+| `--cpu-throttling` | Bills only while a request (an open WebSocket) is active |
+| `--no-cpu-boost` | Startup boost is billed CPU |
+
+Change config without rebuilding:
+
+```bash
+gcloud run services update portfolio-gateway --project $P --region us-east1 \
+  --update-env-vars "FRONTEND_ORIGIN=https://<site>,http://localhost:3000"
+echo -n "<new key>" | gcloud secrets versions add gemini-api-key --project $P --data-file=-
+```
+
+Service URL: `https://portfolio-gateway-104994278673.us-east1.run.app`, so the
+frontend's socket is `wss://portfolio-gateway-104994278673.us-east1.run.app/ws/browser`.
+
+---
+
+## Staying free
+
+| Piece | Free because | What would cost money |
+| --- | --- | --- |
+| Gemini (`gemini-live-1`) | The key lives in `project-95ea4c6a-bc9f-4cf7-9a8`, which has **no billing account**, so it can only ever use the free tier | Enabling billing on that project. Note: free-tier conversations may be used by Google to improve its products |
+| Cloud Run | 180k vCPU-s and 360k GiB-s a month free, about 50 hours of open conversations | Egress past 1 GiB a month to North America. Avatar video is ~22 MB per minute of agent speech, so ~45 minutes a month is free, then about $0.12/GB |
+| Artifact Registry | Cleanup policy keeps it under 0.5 GB | Removing the policy |
+| Cloud Build | Free daily build minutes on the default pool | — |
+| Secret Manager | 2 secrets, within the 6 free versions | Adding many versions |
+| Modal (Ditto) | Modal's monthly free credit. One L40S at most, stopped 60s after the last request: roughly 12-15 hours a month | Traffic beyond that. When credit runs out the avatar falls back to the idle loop; the conversation still works |
+
+The knowledge-base search tool is off (`RAG_CORPUS_ID` unset): Vertex AI RAG
+is not free. The agent answers from the system prompt alone.
+
+---
+
+## Older options
+
+Railway and EC2 hosted the gateway before Cloud Run. Kept for reference; if an
+EC2 instance is still running, stop it, because it is no longer used.
+
+### Railway
 
 Railway below; Render and Fly work the same way, all three build the
 `backend/Dockerfile`.
@@ -75,7 +180,7 @@ curl https://<app>.up.railway.app/          # the Nest root route
 
 ---
 
-## 2b. Gateway on EC2 (instead of Railway)
+### EC2
 
 More control, and free if you are inside the AWS free-tier year — but you take
 on two things a PaaS handles for you: **TLS** and **process supervision**.
@@ -201,7 +306,7 @@ sudo systemctl restart portfolio-gateway
 2. Environment variables:
 
 ```
-NEXT_PUBLIC_AGENT_WS_URL=wss://<app>.up.railway.app/ws/browser
+NEXT_PUBLIC_AGENT_WS_URL=wss://portfolio-gateway-104994278673.us-east1.run.app/ws/browser
 NEXT_PUBLIC_SITE_URL=https://<your-domain>
 NEXT_PUBLIC_AVATAR_DEBUG=0
 ```
@@ -218,7 +323,8 @@ dashboard does nothing until you redeploy.
 
 The WebSocket upgrade is origin-checked, and CORS does not apply to WebSockets,
 so this check is the only thing standing between your Gemini quota and the open
-internet. Set on Railway, comma separated, then redeploy:
+internet. Set on Cloud Run, comma separated (see "Change config without
+rebuilding" above):
 
 ```
 FRONTEND_ORIGIN=https://<your-domain>,https://<project>.vercel.app

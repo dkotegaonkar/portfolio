@@ -6,3 +6,5 @@ dist
 !.env.example
 test
 *.md
+google.json
+*.pem

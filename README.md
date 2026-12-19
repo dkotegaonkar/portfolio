@@ -8,12 +8,14 @@ Personal portfolio with a real-time conversational agent: visitors can talk to
 ```
 portfolio/
 ├── frontend/         Next.js 15 (App Router, TS, Tailwind)  → Vercel
-├── backend/          NestJS (WebSocket gateway)             → Koyeb / Fly
+├── backend/          NestJS (WebSocket gateway)             → Google Cloud Run
 └── knowledge-base/   Markdown corpus → GCS → Vertex AI RAG
 ```
 
-A third service (`avatar/`, Python + MuseTalk on Modal GPU) gets added at the
-avatar phase.
+A third service, `avatar/`, runs Ditto (Ant Group's one-photo talking-head
+model) on a Modal GPU and lip-syncs `avatar/source/dhruv-beach-photo.png` to the
+agent's voice. See [DEPLOY.md](DEPLOY.md) for hosting and for what keeps every
+piece inside a free tier.
 
 ## Architecture
 
@@ -28,30 +30,38 @@ Two channels, one agent brain:
 
 | | |
 |---|---|
-| Model ID | `gemini-3.1-flash-live-preview` |
+| Model ID | `gemini-live-1` (free tier, preset voice `Orus`) |
 | SDK | `@google/genai` (not the deprecated `@google/generative-ai`) |
 | Input audio | PCM16 LE mono **16kHz**, `audio/pcm;rate=16000` |
 | Output audio | PCM16 LE mono **24kHz** |
 | Session lifetime | ~10 min/connection; resumption handled via `goAway` + resumption token |
 | Thinking | `thinkingLevel: 'minimal'` — anything higher delays first audio |
 
-Notes for this model version:
-- `sendClientContent` is **only** for seeding initial context. Use
-  `sendRealtimeInput({ text })` mid-conversation.
+Notes for `gemini-live-1`:
+- `sendClientContent` is only for seeding initial context, and only `user`
+  turns. Use `sendRealtimeInput({ text })` mid-conversation.
 - A single server event can carry multiple content parts — always iterate all
   of `serverContent.modelTurn.parts`, never just `parts[0]`.
-- Function calling is **synchronous**: the model blocks until the tool returns.
-  Keep tools under ~300ms.
-- Removed in 3.1: proactive audio, affective dialogue, code execution.
+- Function calls are **non-blocking by default**. The search tool asks for
+  `BLOCKING`, which only works while `thinkingLevel` is `minimal`.
+- Proactive audio is always on: the model may choose not to answer background
+  noise or side talk.
+- 2,000+ preset voices; voice replication (cloning) needs a paid Tier 3
+  project, so it is not used here.
+- Not supported: affective dialogue, code execution.
 
 ### Avatar A/V sync
 
-MuseTalk runs out-of-process (Python/GPU), so audio is the master clock:
+Ditto runs out-of-process (Python/GPU), so audio is the master clock:
 every audio chunk and video frame carries a `sampleOffset`; the browser drives
 playback from `AudioContext.currentTime` and renders the frame whose offset is
 at or before the current position. Late frames drop rather than drift.
 
 ## Knowledge base (RAG)
+
+> **Currently off.** Vertex AI RAG is not free, so production runs with
+> `RAG_CORPUS_ID` unset and the search tool is not declared. Everything below
+> still works if you turn it back on.
 
 The system prompt holds resume-level facts. Anything deeper — how a system
 works, why a decision was made, what a given month looked like — lives in a
@@ -116,7 +126,7 @@ Copy `backend/.env.example` to `backend/.env` and fill in:
 | Var | Purpose |
 |---|---|
 | `GEMINI_API_KEY` | AI Studio key |
-| `GEMINI_LIVE_MODEL` | `gemini-3.1-flash-live-preview` |
+| `GEMINI_LIVE_MODEL` | `gemini-live-1` |
 | `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` | Twilio REST auth |
 | `TWILIO_PHONE_NUMBER` | outbound caller ID |
 | `PUBLIC_URL` / `PUBLIC_WS_URL` | public tunnel or deployed host |
