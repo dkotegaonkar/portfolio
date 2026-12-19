@@ -37,7 +37,7 @@ async function main(): Promise<void> {
   const env = { ...loadEnv(), ...process.env };
   const apiKey = env.GEMINI_API_KEY;
   const model = env.GEMINI_LIVE_MODEL ?? 'gemini-live-1';
-  const voice = env.GEMINI_VOICE ?? 'Kore';
+  const voice = env.GEMINI_VOICE ?? 'Orus';
 
   if (!apiKey) {
     console.error('❌ GEMINI_API_KEY is not set in backend/.env');

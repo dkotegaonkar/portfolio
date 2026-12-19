@@ -11,6 +11,9 @@ import {
   type Session,
 } from '@google/genai';
 
+/** BCP-47 code for the agent's speech; en-IN gives it an Indian English accent. */
+const LANGUAGE_CODE = process.env.GEMINI_LANGUAGE_CODE ?? 'en-IN';
+
 /**
  * Wrapper around a Gemini Live bidirectional session.
  *
@@ -166,8 +169,12 @@ export class GeminiSession extends EventEmitter<GeminiSessionEvents> {
         voiceConfig: {
           prebuiltVoiceConfig: { voiceName: this.options.voice },
         },
-        // Deliberately no languageCode — native-audio models pick the language
-        // themselves and reject being told.
+        // The accent comes from here, not from the prompt. Measured on
+        // gemini-live-1 with voice Orus: a strong "speak with an Indian accent"
+        // instruction alone was still rated General American (1/10), while
+        // en-IN was rated unmistakably Indian English (9/10). Set
+        // GEMINI_LANGUAGE_CODE to an empty string to let the model choose.
+        ...(LANGUAGE_CODE ? { languageCode: LANGUAGE_CODE } : {}),
       },
 
       realtimeInputConfig: {
