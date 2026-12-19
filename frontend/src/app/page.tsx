@@ -1,18 +1,17 @@
-import { About } from "@/components/About";
-import { AvatarWidget } from "@/components/avatar/AvatarWidget";
-import { Contact, Footer } from "@/components/Contact";
+import { Contact } from "@/components/Contact";
+import { Experience } from "@/components/Experience";
 import { Hero } from "@/components/Hero";
-import { Work } from "@/components/Work";
+import { Projects } from "@/components/Projects";
+import { Skills } from "@/components/Skills";
 
 export default function Home() {
   return (
     <>
       <Hero />
-      <Work />
-      <About />
+      <Experience />
+      <Projects />
+      <Skills />
       <Contact />
-      <Footer />
-      <AvatarWidget />
     </>
   );
 }

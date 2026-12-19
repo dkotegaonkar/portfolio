@@ -1,5 +1,10 @@
 @import "tailwindcss";
 
+/* Two views of one page. <html data-view="dev|pro"> is set before first paint
+   by the inline script in layout.tsx; `dev:` and `pro:` style each view. */
+@custom-variant dev (&:where(html:not([data-view="pro"]), html:not([data-view="pro"]) *));
+@custom-variant pro (&:where([data-view="pro"], [data-view="pro"] *));
+
 /* ─────────────────────────────────────────────────────────────────────────────
    Design tokens
 
@@ -24,9 +29,17 @@
   --color-accent: #4fe3c1;
   --color-accent-2: #6aa8ff;
   --color-accent-dim: #1d3f3a;
+  /* text on an accent-filled button */
+  --color-on-accent: #04120f;
+
+  /* syntax colours, developer view only */
+  --color-syn-key: #c792ea;
+  --color-syn-str: #e6c07b;
+  --color-syn-err: #ff7b72;
 
   --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+  --font-serif: var(--font-newsreader), ui-serif, Georgia, serif;
 
   /* fluid display scale — clamps so headings never need breakpoint overrides */
   --text-display: clamp(2.75rem, 8vw, 5.5rem);
@@ -37,6 +50,17 @@
 
   --animate-rise: rise 0.7s cubic-bezier(0.16, 1, 0.3, 1) forwards;
   --animate-pulse-ring: pulse-ring 2.4s ease-out infinite;
+  --animate-caret: caret 1.1s steps(1, end) infinite;
+}
+
+@keyframes caret {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0;
+  }
 }
 
 @keyframes rise {
@@ -62,15 +86,46 @@
   }
 }
 
+/* Professional view: warm paper, ink text, one deep-teal accent. Every colour
+   utility reads these variables, so the whole page re-themes from here. */
+[data-view="pro"] {
+  color-scheme: light;
+  --color-bg: #f8f6f1;
+  --color-surface: #ffffff;
+  --color-elev: #f1eee7;
+  --color-line: #e6e1d6;
+  --color-line-strong: #d3ccbd;
+  --color-fg: #16181d;
+  --color-muted: #4f5561;
+  --color-faint: #878c95;
+  --color-accent: #0f766e;
+  --color-accent-2: #1e4fd8;
+  --color-accent-dim: #cde7e2;
+  --color-on-accent: #ffffff;
+}
+
+/* Elements that belong to one view only. !important so a display utility on
+   the same element cannot bring it back. */
+[data-view="pro"] .dev-only {
+  display: none !important;
+}
+html:not([data-view="pro"]) .pro-only {
+  display: none !important;
+}
+[data-chosen] .view-chooser {
+  display: none;
+}
+
 /* ── base ─────────────────────────────────────────────────────────────────── */
 
 html {
   scroll-behavior: smooth;
   /* offset anchor targets so the sticky nav doesn't cover section headings */
-  scroll-padding-top: 6rem;
+  scroll-padding-top: 4.5rem;
 }
 
 body {
+  transition: background-color 0.35s ease, color 0.35s ease;
   background-color: var(--color-bg);
   color: var(--color-fg);
   font-family: var(--font-sans);
@@ -79,7 +134,7 @@ body {
 
 ::selection {
   background: var(--color-accent);
-  color: #04120f;
+  color: var(--color-on-accent);
 }
 
 /* Scroll-reveal targets start hidden; <Reveal> adds animate-rise on
@@ -128,6 +183,14 @@ body {
   background-clip: text;
   -webkit-background-clip: text;
   color: transparent;
+}
+
+/* Horizontal tab strip scrolls on narrow screens without a visible bar. */
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 @utility label-mono {

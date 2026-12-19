@@ -144,15 +144,12 @@ export function AvatarStage({
 }
 
 /**
- * How long a cold GPU container takes to answer, in seconds.
- *
- * Measured end to end against the deployed endpoint: ~77s for the run that
- * builds the memory snapshot, a few seconds for one that restores it. The
- * countdown is therefore a worst case, not a prediction — it is here so the
- * wait reads as bounded rather than hung, and it degrades to "almost ready"
- * rather than going negative or resetting.
+ * How long a cold start takes, in seconds: Cloud Run and the Ditto GPU
+ * container waking together measured about 9-11s end to end. The countdown is
+ * a worst case, not a prediction, so the wait reads as bounded rather than
+ * hung; it degrades to "almost ready" rather than going negative.
  */
-const WARMUP_SECONDS = 80;
+const WARMUP_SECONDS = 20;
 
 function AvatarWarmup({
   state,
@@ -177,35 +174,35 @@ function AvatarWarmup({
   const left = Math.max(0, WARMUP_SECONDS - elapsed);
 
   return (
-    <div className="absolute inset-0 grid place-items-center bg-elev">
-      <div className="relative grid place-items-center">
-        {warming && (
+    <div className="absolute inset-0 bg-elev">
+      {/* Full-bleed still of the same crop as the loop, so the pane already
+          looks like the video it is about to become. */}
+      <img
+        src={posterSrc}
+        alt=""
+        className={`h-full w-full object-cover transition-[filter,opacity] duration-300 ${
+          warming ? "opacity-60 blur-[1px]" : "opacity-100"
+        }`}
+      />
+
+      {warming && (
+        <div className="absolute inset-0 grid place-items-center">
           <span
-            className="absolute h-[62%] w-[62%] animate-spin rounded-full border-2 border-transparent border-t-accent"
+            className="h-14 w-14 animate-spin rounded-full border-2 border-white/15 border-t-accent"
             style={{ animationDuration: "1.1s" }}
             aria-hidden
           />
-        )}
-        <img
-          src={posterSrc}
-          alt=""
-          className={`w-[56%] rounded-full transition-opacity duration-300 ${
-            warming ? "opacity-70" : "opacity-100"
-          }`}
-        />
-      </div>
-
-      {warming && (
-        <p
-          className="label-mono absolute bottom-4 text-center text-[10px]"
-          aria-live="polite"
-        >
-          {state === "connecting"
-            ? "connecting"
-            : left > 0
-              ? `warming up · ~${left}s`
-              : "almost ready"}
-        </p>
+          <p
+            className="absolute bottom-4 rounded-full bg-bg/80 px-3 py-1 font-mono text-[10px] tracking-wider text-muted uppercase backdrop-blur-sm"
+            aria-live="polite"
+          >
+            {state === "connecting"
+              ? "connecting"
+              : left > 0
+                ? `warming up · ~${left}s`
+                : "almost ready"}
+          </p>
+        </div>
       )}
     </div>
   );
