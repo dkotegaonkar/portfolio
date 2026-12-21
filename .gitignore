@@ -54,3 +54,7 @@ avatar/source/
 
 # Benchmark output from modal_app.py::benchmark
 avatar/bench-frame.jpg
+
+# cloned-voice reference recording: Dhruv's real voice, lives in the Modal volume "portfolio-voice"
+avatar/ref.wav
+avatar/*.m4a

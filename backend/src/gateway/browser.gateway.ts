@@ -18,6 +18,7 @@ import {
 import { RagClient } from '../rag/rag.client';
 import { GeminiSession, OUTPUT_SAMPLE_RATE } from '../gemini/gemini-session';
 import { AvatarClient } from '../avatar/avatar.client';
+import { VoiceClient } from '../voice/voice.client';
 import { allowedOrigins } from '../main';
 
 const WS_PATH = '/ws/browser';
@@ -148,10 +149,16 @@ export class BrowserGateway
     });
 
     const avatar = new AvatarClient();
-    // Start warming immediately and in parallel with the Gemini handshake, but
-    // hold the greeting until it resolves — see setupComplete below.
+    // Cloned voice. When it warms, it speaks Gemini's reply text and Gemini's
+    // own audio is dropped; otherwise Gemini's preset voice is used as before.
+    const voice = new VoiceClient();
+    let useVoice = false;
+    // Start warming both GPU containers immediately and in parallel with the
+    // Gemini handshake, but hold the greeting until they resolve — see
+    // setupComplete below.
     this.send(ws, { type: 'preparing' });
     const avatarReady = avatar.warm();
+    const voiceReady = voice.warm();
 
     /** Samples of agent audio emitted in the current turn. */
     let sampleOffset = 0;
@@ -176,6 +183,7 @@ export class BrowserGateway
       closed = true;
       clearTimeout(maxDuration);
       clearTimeout(idle);
+      voice.reset();
       session.close();
       this.active = Math.max(0, this.active - 1);
       this.logger.log(`Session closed: ${reason} (${this.active} active)`);
@@ -191,8 +199,12 @@ export class BrowserGateway
       // impression — is the only one without lip sync. warm() resolves false
       // rather than throwing, so a broken avatar service still yields a
       // working conversation over the idle loop.
-      void avatarReady.then(() => {
+      void Promise.all([avatarReady, voiceReady]).then(([, voiceOk]) => {
         if (closed) return;
+        useVoice = voiceOk;
+        this.logger.log(
+          `Speaking with ${useVoice ? 'the cloned voice' : "Gemini's preset voice"}`,
+        );
         this.send(ws, { type: 'ready' });
         // Nudge the agent to greet first, so the visitor isn't met with
         // silence and left wondering whether their microphone works.
@@ -264,15 +276,15 @@ export class BrowserGateway
       })();
     });
 
-    session.on('aiStartSpeaking', () => {
+    const startTurn = () => {
       sampleOffset = 0;
       turn = (turn + 1) % 256;
       // reset() also aborts anything still generating for the previous turn.
       avatar.reset();
       this.send(ws, { type: 'state', state: 'speaking', turn });
-    });
+    };
 
-    session.on('audio', (chunk) => {
+    const sendAudio = (chunk: Buffer) => {
       if (ws.readyState !== WebSocket.OPEN) return;
 
       const framed = Buffer.allocUnsafe(5 + chunk.length);
@@ -288,7 +300,7 @@ export class BrowserGateway
       void avatar.push(chunk).then((result) => sendFrames(result, forTurn));
 
       sampleOffset += chunk.length / 2; // PCM16: 2 bytes per sample
-    });
+    };
 
     const sendFrames = (
       result: Awaited<ReturnType<AvatarClient['push']>>,
@@ -318,14 +330,29 @@ export class BrowserGateway
       });
     };
 
-    session.on('aiStopSpeaking', () => {
+    const endTurn = () => {
       // Flush the tail so the last words of a turn still animate.
       const forTurn = turn;
       void avatar.flush().then((result) => sendFrames(result, forTurn));
       this.send(ws, { type: 'state', state: 'listening', turn });
-    });
+    };
+
+    // Gemini's own voice, used when the cloned voice is unavailable.
+    session.on('aiStartSpeaking', () => !useVoice && startTurn());
+    session.on('audio', (chunk) => !useVoice && sendAudio(chunk));
+    session.on('aiStopSpeaking', () => !useVoice && endTurn());
+
+    // Cloned voice: Gemini's reply text in, Dhruv's voice out. The turn lasts
+    // until the last sentence is spoken, not until Gemini finishes writing,
+    // so the browser keeps the mic closed while the avatar is still talking.
+    session.on('aiTextDelta', (text) => useVoice && voice.push(text));
+    session.on('turnComplete', () => useVoice && voice.end());
+    voice.on('start', startTurn);
+    voice.on('audio', sendAudio);
+    voice.on('done', endTurn);
 
     session.on('interrupted', () => {
+      voice.reset();
       sampleOffset = 0;
       turn = (turn + 1) % 256;
       avatar.reset();

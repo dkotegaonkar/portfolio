@@ -66,6 +66,11 @@ export interface GeminiSessionEvents {
   interrupted: [];
   userTranscript: [string];
   aiTranscript: [string];
+  /**
+   * Reply text as it streams, a fragment at a time. Feeds the cloned-voice
+   * TTS, which speaks this text in place of the model's own audio.
+   */
+  aiTextDelta: [string];
   turnComplete: [];
   toolCall: [{ id?: string; name?: string; args?: Record<string, unknown> }[]];
   /** New handle to reconnect with; store and pass as `resumptionHandle`. */
@@ -258,6 +263,13 @@ export class GeminiSession extends EventEmitter<GeminiSessionEvents> {
 
     if (content.outputTranscription?.text) {
       this.aiTranscriptBuffer += content.outputTranscription.text;
+      if (!this.discardingAudio) {
+        // The cloned voice speaks from this text, so the visitor's turn has
+        // to be closed here too: with Gemini's audio unused, this may be the
+        // first sign that the agent has started its reply.
+        this.flushUserTranscript();
+        this.emit('aiTextDelta', content.outputTranscription.text);
+      }
     }
 
     // A single event can carry several parts — audio *and* text together.
