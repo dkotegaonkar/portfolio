@@ -36,7 +36,16 @@ export function useAgent() {
     setTranscript([]);
 
     const client = new AgentClient({
-      onState: setState,
+      onState: (next) => {
+        setState(next);
+        // A conversation the server ended (idle, error, time limit) must
+        // release the client, or the next Start is ignored by the guard above
+        // and only a page refresh brings the agent back.
+        if ((next === "idle" || next === "error") && clientRef.current === client) {
+          clientRef.current = null;
+          setVideo(null);
+        }
+      },
       onTranscript: (entry) =>
         setTranscript((prev) => [...prev, entry].slice(-MAX_TRANSCRIPT_ENTRIES)),
       onError: setError,

@@ -23,6 +23,19 @@ import { allowedOrigins } from '../main';
 
 const WS_PATH = '/ws/browser';
 
+/**
+ * Gemini's free tier sometimes refuses a new session ("You exceeded your
+ * current quota", close code 1011) and accepts one a little later. Each
+ * refusal is retried after these waits, while the visitor is still on the
+ * "preparing" screen, before giving up with a message.
+ */
+const CONNECT_RETRY_DELAYS_MS = [2_000, 5_000, 10_000];
+/** A session that has not finished setting up by now is treated as refused. */
+const SETUP_TIMEOUT_MS = 15_000;
+/** Shown when Gemini will not start a session at all. */
+const BUSY_MESSAGE =
+  "Dhruv's AI is busy right now. Please try again in a minute.";
+
 /** Discriminator on outbound binary frames. */
 const TAG_AUDIO = 0x01;
 const TAG_VIDEO = 0x02;
@@ -165,6 +178,11 @@ export class BrowserGateway
     /** Wraps at 256 to fit one byte on the wire; only equality matters. */
     let turn = 0;
     let closed = false;
+    /** Gemini has finished setting up; before this, a close means "retry". */
+    let geminiReady = false;
+    let connectAttempts = 0;
+    let retryPending = false;
+    let setupTimer: NodeJS.Timeout | undefined;
 
     // Guards. Both are server-side because the client cannot be trusted to
     // hang up, and an abandoned open socket bills for as long as it lives.
@@ -183,6 +201,7 @@ export class BrowserGateway
       closed = true;
       clearTimeout(maxDuration);
       clearTimeout(idle);
+      clearTimeout(setupTimer);
       voice.reset();
       session.close();
       this.active = Math.max(0, this.active - 1);
@@ -194,6 +213,11 @@ export class BrowserGateway
     };
 
     session.on('setupComplete', () => {
+      geminiReady = true;
+      clearTimeout(setupTimer);
+      if (connectAttempts > 0) {
+        this.logger.log(`Gemini session started on retry ${connectAttempts}`);
+      }
       // Wait for the GPU container before letting the agent speak. Greeting
       // into a cold container means the first reply — the one that sets the
       // impression — is the only one without lip sync. warm() resolves false
@@ -367,9 +391,32 @@ export class BrowserGateway
     );
 
     session.on('error', (error) => {
+      // Before setup, the close that follows is what decides: it retries.
+      if (!geminiReady) {
+        this.logger.warn(`Gemini error while starting: ${error.message}`);
+        return;
+      }
       this.logger.error(`Gemini session error: ${error.message}`);
       this.send(ws, { type: 'error', message: 'Agent error' });
       teardown('agent error');
+    });
+
+    session.on('close', (code, reason) => {
+      if (closed) return; // our own teardown
+      if (!geminiReady) {
+        retryOrFail(`closed ${code} ${reason}`);
+        return;
+      }
+      // Gemini ended a conversation in progress. Without this the page sat
+      // frozen with an open socket until the idle timer fired.
+      this.logger.warn(
+        `Gemini closed the session mid-conversation: ${code} ${reason}`,
+      );
+      this.send(ws, {
+        type: 'error',
+        message: 'The conversation was cut off. Please start again.',
+      });
+      teardown('agent closed');
     });
 
     // The connection lives ~10 minutes; our own cap is shorter, so a goAway
@@ -399,11 +446,42 @@ export class BrowserGateway
     ws.on('close', () => teardown('client disconnected'));
     ws.on('error', () => teardown('socket error'));
 
-    session.connect().catch((error: Error) => {
-      this.logger.error(`Failed to connect session: ${error.message}`);
-      this.send(ws, { type: 'error', message: 'Could not reach the agent' });
-      teardown('connect failed');
-    });
+    const retryOrFail = (why: string) => {
+      if (closed || geminiReady || retryPending) return;
+      clearTimeout(setupTimer);
+      if (connectAttempts >= CONNECT_RETRY_DELAYS_MS.length) {
+        this.logger.error(
+          `Gemini refused to start after ${connectAttempts + 1} attempts (last: ${why})`,
+        );
+        this.send(ws, { type: 'error', message: BUSY_MESSAGE });
+        teardown('agent unavailable');
+        return;
+      }
+      const delay = CONNECT_RETRY_DELAYS_MS[connectAttempts++];
+      this.logger.warn(
+        `Gemini refused to start (${why}); retry ${connectAttempts} in ${delay}ms`,
+      );
+      retryPending = true;
+      setTimeout(() => {
+        retryPending = false;
+        connectGemini();
+      }, delay);
+    };
+
+    const connectGemini = () => {
+      if (closed) return;
+      clearTimeout(setupTimer);
+      setupTimer = setTimeout(() => {
+        if (closed || geminiReady) return;
+        session.close();
+        retryOrFail(`no setup within ${SETUP_TIMEOUT_MS}ms`);
+      }, SETUP_TIMEOUT_MS);
+      session.connect().catch((error: Error) => {
+        retryOrFail(`connect failed: ${error.message}`);
+      });
+    };
+
+    connectGemini();
   }
 
   private send(ws: WebSocket, event: ServerEvent): void {

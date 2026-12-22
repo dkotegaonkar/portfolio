@@ -268,7 +268,13 @@ export class AgentClient {
       ws.onopen = () => resolve();
       ws.onerror = () => reject(new Error("Could not reach the agent"));
       ws.onclose = () => {
-        if (!this.stopped) this.setState("idle");
+        // The server went away without saying why (deploy, crash, network):
+        // release the mic and audio too, not just the label, so Start works.
+        if (this.stopped) return;
+        const failed = this.state === "error";
+        void this.stop().then(() => {
+          if (failed) this.setState("error");
+        });
       };
 
       ws.onmessage = (event: MessageEvent) => {
@@ -330,9 +336,15 @@ export class AgentClient {
         this.flushPlayback();
         this.setState("listening");
         break;
-      case "closed":
-        void this.stop();
+      case "closed": {
+        // The server sends "error" and then "closed" when it gives up: keep
+        // showing the error (and "Try again") rather than dropping to idle.
+        const failed = this.state === "error";
+        void this.stop().then(() => {
+          if (failed) this.setState("error");
+        });
         break;
+      }
       case "error":
         this.fail(event.message);
         break;

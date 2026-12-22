@@ -9,10 +9,19 @@ import { detectLanguage, type VoiceLanguage } from './language';
  * the thinking, and its reply TEXT (the output transcription) is spoken again
  * here in Dhruv's cloned voice. Gemini's own audio is thrown away.
  *
- * Text arrives a fragment at a time. It is cut into sentences and each one is
- * spoken in order as soon as it is complete, so the first sentence is heard
- * while Gemini is still writing the rest. Maya generates at ~0.4x real time,
- * so sentences spoken back to back stay ahead of playback.
+ * gemini-live-1 writes its reply at SPEAKING pace: measured, one second of
+ * text per second, a few words at a time. Whatever waits for text waits in
+ * real time. Waiting for whole sentences therefore put Maya one full sentence
+ * behind, made the first word wait for the whole first sentence, and left a
+ * pause whenever the next sentence was longer than the one being spoken (2-3s
+ * after a short "Thanks!"). So text is cut into short phrases instead: at a
+ * sentence end, at a clause break, or every few words, and each phrase is
+ * spoken as soon as it is complete.
+ *
+ * When Maya still runs dry, short silences are sent in its place (see
+ * FILL_*). The browser hears the same pause either way, but Ditto keeps
+ * getting audio, which it needs to finish the frames of the last syllable;
+ * without it the mouth froze at the end of every phrase before a pause.
  *
  * Off unless VOICE_ENDPOINT is set. If the service cannot be warmed, the
  * gateway falls back to Gemini's preset voice rather than going silent.
@@ -22,11 +31,24 @@ import { detectLanguage, type VoiceLanguage } from './language';
 const WARM_TIMEOUT_MS = 150_000;
 
 /**
- * Below this a comma is not worth cutting at: very short fragments are spoken
- * with flat, choppy prosody. Above it, waiting for the full stop just adds
- * delay before the first word.
+ * Phrase length. A clause break (comma, semicolon, colon, dash) is cut at
+ * once it ends a phrase of at least MIN_CLAUSE_WORDS; with no break, a phrase
+ * is cut once it reaches MAX_PHRASE_WORDS (two to three seconds of speech). Shorter phrases
+ * are spoken with flatter, choppier prosody; longer ones are waited for in
+ * real time.
  */
-const COMMA_SPLIT_CHARS = 60;
+const MIN_CLAUSE_WORDS = 4;
+const MAX_PHRASE_WORDS = 8;
+const CLAUSE_END = /[,;:–—]\s+/g;
+
+/**
+ * Silence fill. When less than FILL_MARGIN_MS of sent audio is left to play
+ * and nothing new has arrived, FILL_CHUNK_MS of silence is sent. Small, so the
+ * next phrase is delayed by at most that much once it does arrive.
+ */
+const FILL_MARGIN_MS = 250;
+const FILL_CHUNK_MS = 100;
+const SILENCE = Buffer.alloc((24_000 * 2 * FILL_CHUNK_MS) / 1000);
 
 /**
  * Sentence end: . ! ? or the Devanagari full stop । (with an optional closing
@@ -69,6 +91,9 @@ export class VoiceClient extends EventEmitter<VoiceEvents> {
   /** Bumped by reset(), so output from an abandoned reply is dropped. */
   private generation = 0;
   private controller?: AbortController;
+  /** Wall-clock time at which the audio sent so far will have played out. */
+  private playedOutAt = 0;
+  private filler?: NodeJS.Timeout;
 
   constructor() {
     super();
@@ -136,6 +161,7 @@ export class VoiceClient extends EventEmitter<VoiceEvents> {
     this.started = false;
     this.language = null;
     this.replyText = '';
+    this.stopFiller();
   }
 
   private cut(final: boolean): void {
@@ -149,11 +175,23 @@ export class VoiceClient extends EventEmitter<VoiceEvents> {
     }
     rest = rest.slice(last);
 
-    if (!final && rest.length > COMMA_SPLIT_CHARS) {
-      const comma = rest.lastIndexOf(', ');
-      if (comma > 20) {
-        this.enqueue(rest.slice(0, comma + 1));
-        rest = rest.slice(comma + 2);
+    if (!final) {
+      // Last clause break that closes a long enough phrase.
+      let clauseCut = -1;
+      CLAUSE_END.lastIndex = 0;
+      while ((match = CLAUSE_END.exec(rest))) {
+        const before = rest.slice(0, match.index);
+        if (wordCount(before) >= MIN_CLAUSE_WORDS) {
+          clauseCut = match.index + match[0].length;
+        }
+      }
+      if (clauseCut > 0) {
+        this.enqueue(rest.slice(0, clauseCut));
+        rest = rest.slice(clauseCut);
+      }
+      if (wordCount(rest) >= MAX_PHRASE_WORDS) {
+        this.enqueue(rest);
+        rest = '';
       }
     }
 
@@ -192,6 +230,7 @@ export class VoiceClient extends EventEmitter<VoiceEvents> {
         this.started = false;
         this.language = null;
         this.replyText = '';
+        this.stopFiller();
         this.emit('done');
       }
     } finally {
@@ -252,11 +291,7 @@ export class VoiceClient extends EventEmitter<VoiceEvents> {
             `Voice first audio in ${Date.now() - sent}ms [${language}]: "${sentence.slice(0, 40)}"`,
           );
         }
-        if (!this.started) {
-          this.started = true;
-          this.emit('start');
-        }
-        this.emit('audio', chunk);
+        this.sendAudio(chunk);
       }
     } catch (error) {
       if (!controller.signal.aborted) {
@@ -266,4 +301,33 @@ export class VoiceClient extends EventEmitter<VoiceEvents> {
       if (this.controller === controller) this.controller = undefined;
     }
   }
+
+  /** Forward audio, starting the reply on its first chunk. */
+  private sendAudio(chunk: Buffer): void {
+    const now = Date.now();
+    if (!this.started) {
+      this.started = true;
+      this.playedOutAt = now;
+      this.emit('start');
+      this.filler = setInterval(() => this.fill(), 50);
+    }
+    this.playedOutAt = Math.max(this.playedOutAt, now) + chunk.length / 48;
+    this.emit('audio', chunk);
+  }
+
+  /** Send a short silence when the audio sent so far is about to run out. */
+  private fill(): void {
+    if (!this.started) return;
+    if (Date.now() < this.playedOutAt - FILL_MARGIN_MS) return;
+    this.sendAudio(SILENCE);
+  }
+
+  private stopFiller(): void {
+    clearInterval(this.filler);
+    this.filler = undefined;
+  }
+}
+
+function wordCount(text: string): number {
+  return text.split(/\s+/).filter(Boolean).length;
 }

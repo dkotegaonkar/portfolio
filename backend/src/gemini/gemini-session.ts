@@ -78,7 +78,12 @@ export interface GeminiSessionEvents {
   /** Server is about to close the session. Reconnect using the last token. */
   goAway: [number];
   error: [Error];
-  close: [];
+  /**
+   * The connection closed, with the server's code and reason. A refusal to
+   * start (for example code 1011 "You exceeded your current quota") arrives
+   * here, before setupComplete, and nowhere else.
+   */
+  close: [code: number, reason: string];
 }
 
 export class GeminiSession extends EventEmitter<GeminiSessionEvents> {
@@ -88,6 +93,8 @@ export class GeminiSession extends EventEmitter<GeminiSessionEvents> {
 
   private closed = false;
   private setupComplete = false;
+  /** Bumped per connect(), so a retried attempt ignores the one it replaced. */
+  private attempt = 0;
 
   /**
    * Sends issued before `live.connect()` resolves.
@@ -122,22 +129,41 @@ export class GeminiSession extends EventEmitter<GeminiSessionEvents> {
     this.ai = new GoogleGenAI({ apiKey: options.apiKey });
   }
 
+  /**
+   * Open the Live connection. Safe to call again after a 'close', to retry:
+   * listeners stay attached.
+   */
   async connect(): Promise<void> {
+    const attempt = ++this.attempt;
     this.closed = false;
-    this.session = await this.ai.live.connect({
+    const session = await this.ai.live.connect({
       model: this.options.model,
       config: this.buildConfig(),
       callbacks: {
         onopen: () => this.emit('open'),
-        onmessage: (message: LiveServerMessage) => this.onMessage(message),
-        onerror: (event: ErrorEvent) =>
-          this.emit('error', new Error(event.message ?? 'Live API error')),
-        onclose: () => {
+        onmessage: (message: LiveServerMessage) => {
+          if (attempt === this.attempt) this.onMessage(message);
+        },
+        onerror: (event: ErrorEvent) => {
+          if (attempt !== this.attempt) return;
+          this.emit('error', new Error(event.message ?? 'Live API error'));
+        },
+        onclose: (event: CloseEvent) => {
+          if (attempt !== this.attempt) return;
           this.closed = true;
-          this.emit('close');
+          this.setupComplete = false;
+          this.session = null;
+          this.emit('close', event.code, event.reason ?? '');
         },
       },
     });
+    // Refused during the handshake (onclose has already reported it), closed
+    // locally while connecting, or replaced by a retry: drop this connection.
+    if (this.closed || attempt !== this.attempt) {
+      session.close();
+      return;
+    }
+    this.session = session;
 
     const queued = this.pendingSends;
     this.pendingSends = [];
@@ -392,6 +418,7 @@ export class GeminiSession extends EventEmitter<GeminiSessionEvents> {
 
   close(): void {
     this.closed = true;
+    this.setupComplete = false;
     this.session?.close();
     this.session = null;
   }
