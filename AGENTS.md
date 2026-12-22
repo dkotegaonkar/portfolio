@@ -64,9 +64,10 @@ Pipeline per conversation (`agent/bot.py`):
   ```
   gcloud run services update-traffic portfolio-gateway --project dhruv-portfolio-518212 --region us-east1 --to-revisions portfolio-gateway-00012-mxw=100
   ```
-- Spare test service `portfolio-agent` (same image, scales to zero) can be deleted.
-- Modal: `portfolio-voice-maya` (live), `portfolio-voice-dev` (test copy),
-  `portfolio-avatar-ditto` (live).
+- Modal: `portfolio-voice-maya` (live), `portfolio-avatar-ditto` (live). Test apps
+  (`portfolio-voice-dev`) are stopped; Cloud Run test service `portfolio-agent` deleted.
+- Voice sample: `/ref.wav` in Modal volume `portfolio-voice` (from the user's
+  `voice-preview.mp3`, 9.7 s); `REF_TEXT` in avatar/voice_app.py is its exact transcript.
 
 ## How the pieces work
 
@@ -174,6 +175,4 @@ Pipeline per conversation (`agent/bot.py`):
 
 - Whisper can hallucinate a word ("you") on near-silence; add a filter if the
   avatar ever answers something nobody said.
-- Delete the spare Cloud Run service `portfolio-agent` and the Modal test app
-  `portfolio-voice-dev` when no longer needed.
 - Ideas raised: phone calling to the agent; RAG over Dhruv's code/projects.
