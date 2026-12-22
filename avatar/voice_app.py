@@ -1,4 +1,9 @@
-"""Cloned-voice TTS service: Maya 2 Native on Modal.
+"""Speech in and out for the agent, on one Modal L4: Whisper STT and Maya TTS.
+
+Whisper (large-v3-turbo) turns the visitor's speech into text for the
+Pipecat gateway (agent/). Maya 2 Native speaks the reply in Dhruv's cloned
+voice. Both share the GPU: a visitor and the agent rarely talk at once, and
+together they use well under half of the L4's memory.
 
 The gateway sends each sentence of the agent's reply here and streams back
 PCM16 mono @24kHz in Dhruv's cloned voice. That audio replaces Gemini's own
@@ -23,6 +28,11 @@ exact transcript.
 Endpoints, all requiring the same x-avatar-token header as Ditto:
     POST /warm                          -> {"status": "warm"} once it can serve
     POST /speak {text, language, speed} -> streamed raw PCM16 LE mono @24kHz
+    POST /transcribe  (WAV body)        -> {"text", "language", "seconds"}
+
+/transcribe takes one utterance (up to 30s) as a WAV file at any rate. The
+language is detected, but only among STT_LANGUAGES: left free, Whisper often
+labels Hindi speech as Urdu and writes it in Urdu script.
 
 language is a Maya code (en, hi, mr, ...; default en). The clone is recorded
 in English and Maya carries it across languages.
@@ -49,6 +59,9 @@ REF_TEXT = (
 MAYA_REPO = "maya-research/maya2-native"
 LANGUAGES = {"as", "bn", "en", "gu", "hi", "kn", "ml", "mr", "or", "pa", "ta", "te"}
 DEFAULT_SPEED = 1.05
+WHISPER_REPO = "openai/whisper-large-v3-turbo"
+# Every Maya language Whisper knows (it has no Odia).
+STT_LANGUAGES = ("en", "hi", "mr", "bn", "as", "gu", "pa", "ta", "te", "kn", "ml")
 
 auth = modal.Secret.from_name("avatar-auth")
 voice_ref = modal.Volume.from_name("portfolio-voice", create_if_missing=True)
@@ -72,6 +85,10 @@ image = (
         "python -c \"from maya3 import Maya3TTS; "
         f"t=Maya3TTS.from_pretrained('{MAYA_REPO}', max_seats=1); t.close()\"",
         gpu=GPU_TYPE,
+    )
+    .run_commands(
+        "python -c \"from huggingface_hub import snapshot_download; "
+        f"snapshot_download('{WHISPER_REPO}', allow_patterns=['*.json', '*.safetensors', '*.txt'])\""
     )
     .env({"HF_HUB_OFFLINE": "1"})
 )
@@ -103,7 +120,45 @@ class Voice:
         # A throwaway generation, so first-inference costs land in the
         # snapshot and not on the visitor's first sentence.
         list(self.tts.stream("Okay, ready.", lang="en", voice=VOICE, normalize=True))
+
+        import numpy as np
+        import torch
+        from transformers import WhisperForConditionalGeneration, WhisperProcessor
+
+        self.stt_processor = WhisperProcessor.from_pretrained(WHISPER_REPO)
+        self.stt = (
+            WhisperForConditionalGeneration.from_pretrained(WHISPER_REPO, torch_dtype=torch.float16)
+            .to("cuda")
+            .eval()
+        )
+        tokenizer = self.stt_processor.tokenizer
+        self.stt_language_ids = {
+            lang: tokenizer.convert_tokens_to_ids(f"<|{lang}|>") for lang in STT_LANGUAGES
+        }
+        self._transcribe(np.zeros(16_000, dtype=np.float32))  # warm-up, into the snapshot
         print(f"[voice] loaded and warmed in {time.monotonic() - started:.1f}s")
+
+    def _transcribe(self, audio16k) -> dict:
+        """Transcribe one utterance (float32 mono @16kHz)."""
+        import torch
+
+        started = time.monotonic()
+        features = self.stt_processor(
+            audio16k, sampling_rate=16_000, return_tensors="pt"
+        ).input_features.to("cuda", torch.float16)
+        with torch.inference_mode():
+            # Pick the language from the decoder's first step, among the
+            # allowed ones only.
+            start = torch.tensor(
+                [[self.stt.generation_config.decoder_start_token_id]], device="cuda"
+            )
+            logits = self.stt(input_features=features, decoder_input_ids=start).logits[0, -1]
+            language = max(self.stt_language_ids, key=lambda l: logits[self.stt_language_ids[l]])
+            tokens = self.stt.generate(
+                features, language=language, task="transcribe", max_new_tokens=220
+            )
+        text = self.stt_processor.batch_decode(tokens, skip_special_tokens=True)[0].strip()
+        return {"text": text, "language": language, "seconds": round(time.monotonic() - started, 3)}
 
     @modal.enter(snap=False)
     def after_restore(self):
@@ -133,6 +188,29 @@ class Voice:
         async def warm_route(request: Request):
             authorize(request)
             return {"status": "warm", "model": "maya2-native", "voice": VOICE}
+
+        @api.post("/transcribe")
+        async def transcribe_route(request: Request):
+            import asyncio
+            import io
+
+            import soundfile as sf
+            from scipy.signal import resample_poly
+
+            authorize(request)
+            body = await request.body()
+            if not body:
+                raise HTTPException(400, "WAV body is required")
+            try:
+                audio, rate = sf.read(io.BytesIO(body), dtype="float32", always_2d=True)
+            except Exception:
+                raise HTTPException(400, "body must be a WAV file")
+            audio = audio.mean(axis=1)
+            if rate != 16_000:
+                audio = resample_poly(audio, 16_000, rate).astype(np.float32)
+            audio = audio[: 16_000 * 30]
+            # The GPU work runs in a thread so speech generation keeps streaming.
+            return await asyncio.to_thread(self._transcribe, audio)
 
         @api.post("/speak")
         async def speak_route(request: Request):

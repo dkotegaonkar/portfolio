@@ -1,0 +1,5 @@
+pipecat-ai[google,silero,websocket,local-smart-turn-v3]==1.19.0
+fastapi
+uvicorn[standard]
+aiohttp
+numpy
