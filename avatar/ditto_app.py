@@ -5,7 +5,7 @@ Replaces the MuseTalk service in modal_app.py. Ditto (Ant Group, Apache-2.0,
 github.com/antgroup/ditto-talkinghead) animates a single still: head motion,
 blinks and lips all come from the audio. So there is no source video, no
 per-avatar preparation step and no volume of prepared latents. The avatar is
-`source/dhruv-beach-photo-v2.png`, baked into the image.
+`source/dhruv-beach-photo.png`, baked into the image.
 
 The HTTP contract is the one the gateway already speaks to MuseTalk
 (backend/src/avatar/avatar.client.ts), so the gateway changes only to pass a
@@ -60,7 +60,7 @@ CFG_PKL = f"{CHECKPOINTS}/ditto_cfg/v0.4_hubert_cfg_trt_online.pkl"
 DATA_ROOT = f"{CHECKPOINTS}/ditto_trt_Ampere_Plus"
 
 HERE = pathlib.Path(__file__).parent
-PHOTO_LOCAL = HERE / "source" / "dhruv-beach-photo-v2.png"
+PHOTO_LOCAL = HERE / "source" / "dhruv-beach-photo.png"
 PHOTO = "/root/avatar/photo.png"
 CONFIG_LOCAL = HERE / "ditto_config.json"
 CONFIG_REMOTE = "/root/avatar/ditto_config.json"
