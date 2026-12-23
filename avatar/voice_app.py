@@ -53,8 +53,9 @@ app = modal.App("portfolio-voice-maya")
 GPU_TYPE = "L4"
 VOICE = "dhruv"
 REF_TEXT = (
-    "Hi, it's me. Have you got there yet? Oh, right. That's fine. Listen, I'm "
-    "stuck in traffic on the way over, so I'll be about twenty minutes late."
+    "Hi, I'm excited you're here. This is your voice clone preview. Take a "
+    "quick listen. A great voice clone should sound clear, energetic, and just "
+    "like you."
 )
 MAYA_REPO = "maya-research/maya2-native"
 LANGUAGES = {"as", "bn", "en", "gu", "hi", "kn", "ml", "mr", "or", "pa", "ta", "te"}
