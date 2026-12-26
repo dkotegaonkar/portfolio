@@ -16,7 +16,7 @@ import { useAgentContext } from "./AgentProvider";
  * small launcher takes its place.
  */
 export function AgentPanel() {
-  const { state, transcript, error, active, video, start, stop } =
+  const { state, transcript, error, active, video, stream, start, stop } =
     useAgentContext();
   const anchorRef = useRef<HTMLDivElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
@@ -94,6 +94,7 @@ export function AgentPanel() {
               idleSrc="/avatar/idle.mp4"
               frameBuffer={video?.frameBuffer}
               clock={video?.clock}
+              liveStream={stream?.video ? stream.media : null}
             />
 
             {transcript.length > 0 ? (

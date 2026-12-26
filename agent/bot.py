@@ -16,6 +16,8 @@ from fastapi import WebSocket
 from loguru import logger
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
     EndFrame,
     ErrorFrame,
     Frame,
@@ -23,6 +25,7 @@ from pipecat.frames.frames import (
     LLMFullResponseStartFrame,
     LLMMessagesAppendFrame,
     LLMTextFrame,
+    InputAudioRawFrame,
     TranscriptionFrame,
 )
 from pipecat.pipeline.llm_switcher import LLMSwitcher
@@ -44,6 +47,7 @@ from pipecat.transports.websocket.fastapi import (
 )
 
 from avatar import DittoAvatar
+from avatar_rtc import DittoAvatarRTC
 from persona import GREETING_PROMPT, SYSTEM_INSTRUCTION
 from protocol import INPUT_SAMPLE_RATE, OUTPUT_SAMPLE_RATE, ClientEventUrgent, PortfolioSerializer
 from speech import MayaTTS, WhisperSTT, strip_tags
@@ -128,12 +132,48 @@ class ErrorWatch(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
-async def run_bot(websocket: WebSocket) -> None:
-    started = time.monotonic()
-    http = aiohttp.ClientSession()
-    voice_endpoint = os.environ["VOICE_ENDPOINT"].rstrip("/")
-    token = os.environ["AVATAR_TOKEN"]
+class MicGate(FrameProcessor):
+    """For WebRTC, where the browser sends its microphone as a track and
+    cannot hold it shut itself: replaces the visitor's audio with silence
+    until the session is ready and while the avatar is talking (plus a short
+    tail for the last of its voice to leave the speakers). Same behaviour as
+    the WebSocket page, which stops sending the mic while the avatar speaks.
+    Silence rather than nothing, so voice detection keeps a steady stream."""
 
+    TAIL_S = 0.5
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.ready = False
+        self._speaking = False
+        self._replying = False
+        self._closed_until = 0.0
+
+    def replying(self, active: bool) -> None:
+        """From the avatar: a reply is being prepared or sent. Covers the
+        gaps between sentences, where the bot briefly stops speaking."""
+        self._replying = active
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, BotStartedSpeakingFrame):
+            self._speaking = True
+        elif isinstance(frame, BotStoppedSpeakingFrame):
+            self._speaking = False
+            self._closed_until = time.monotonic() + self.TAIL_S
+        elif isinstance(frame, InputAudioRawFrame) and (
+            not self.ready or self._replying or self._speaking
+            or time.monotonic() < self._closed_until
+        ):
+            frame = InputAudioRawFrame(
+                audio=bytes(len(frame.audio)), sample_rate=frame.sample_rate,
+                num_channels=frame.num_channels,
+            )
+        await self.push_frame(frame, direction)
+
+
+async def run_bot(websocket: WebSocket) -> None:
+    """One conversation over the browser WebSocket (the live site)."""
     transport = FastAPIWebsocketTransport(
         websocket=websocket,
         params=FastAPIWebsocketParams(
@@ -151,6 +191,43 @@ async def run_bot(websocket: WebSocket) -> None:
             session_timeout=MAX_SESSION_SECONDS + 15,
         ),
     )
+    await run_session(
+        transport, rtc=False,
+        connect_event="on_client_connected", disconnect_event="on_client_disconnected",
+    )
+
+
+async def run_daily_bot(room_url: str, token: str) -> None:
+    """One conversation over WebRTC: the agent joins the visitor's Daily room."""
+    from pipecat.transports.daily.transport import DailyParams, DailyTransport
+
+    transport = DailyTransport(
+        room_url,
+        token,
+        "Dhruv",
+        DailyParams(
+            audio_in_enabled=True,
+            audio_in_sample_rate=INPUT_SAMPLE_RATE,
+            audio_out_enabled=True,
+            audio_out_sample_rate=OUTPUT_SAMPLE_RATE,
+            video_out_enabled=True,
+            video_out_is_live=False,
+            video_out_width=384,
+            video_out_height=384,
+            video_out_framerate=25,
+        ),
+    )
+    await run_session(
+        transport, rtc=True,
+        connect_event="on_first_participant_joined", disconnect_event="on_participant_left",
+    )
+
+
+async def run_session(transport, *, rtc: bool, connect_event: str, disconnect_event: str) -> None:
+    started = time.monotonic()
+    http = aiohttp.ClientSession()
+    voice_endpoint = os.environ["VOICE_ENDPOINT"].rstrip("/")
+    token = os.environ["AVATAR_TOKEN"]
 
     stt = WhisperSTT(endpoint=voice_endpoint, token=token, session=http)
     gemini = GoogleLLMService(
@@ -209,9 +286,16 @@ async def run_bot(websocket: WebSocket) -> None:
         if idle_timer:
             idle_timer.cancel()
 
-    avatar = DittoAvatar(
-        endpoint=os.getenv("AVATAR_ENDPOINT"), token=token, session=http, on_turn_end=touch
-    )
+    gate = MicGate() if rtc else None
+    if rtc:
+        avatar = DittoAvatarRTC(
+            endpoint=os.getenv("AVATAR_ENDPOINT"), token=token, session=http,
+            on_turn_end=touch, on_reply=gate.replying,
+        )
+    else:
+        avatar = DittoAvatar(
+            endpoint=os.getenv("AVATAR_ENDPOINT"), token=token, session=http, on_turn_end=touch
+        )
 
     context = LLMContext()
     aggregators = LLMContextAggregatorPair(
@@ -221,6 +305,7 @@ async def run_bot(websocket: WebSocket) -> None:
     pipeline = Pipeline(
         [
             transport.input(),
+            *([gate] if gate else []),
             ErrorWatch(lambda: later("agent error", BUSY_MESSAGE), fatal_from=(GoogleLLMService,)),
             stt,
             Transcripts(on_activity=touch, name="user-transcripts"),
@@ -240,8 +325,8 @@ async def run_bot(websocket: WebSocket) -> None:
         idle_timeout_secs=None,
     )
 
-    @transport.event_handler("on_client_connected")
-    async def on_connected(_transport, _client):
+    @transport.event_handler(connect_event)
+    async def on_connected(*_args):
         await task.queue_frame(ClientEventUrgent(message={"type": "preparing"}))
         voice_ok, _ = await asyncio.gather(warm_voice(http, voice_endpoint, token), avatar.warm())
         if not voice_ok:
@@ -249,6 +334,8 @@ async def run_bot(websocket: WebSocket) -> None:
             return
         logger.info(f"Ready after {time.monotonic() - started:.1f}s")
         await task.queue_frame(ClientEventUrgent(message={"type": "ready"}))
+        if gate:
+            gate.ready = True
         nonlocal limit_timer
         limit_timer = asyncio.get_running_loop().call_later(
             MAX_SESSION_SECONDS, later, "time limit reached"
@@ -258,8 +345,8 @@ async def run_bot(websocket: WebSocket) -> None:
             LLMMessagesAppendFrame(messages=[{"role": "user", "content": GREETING_PROMPT}], run_llm=True)
         )
 
-    @transport.event_handler("on_client_disconnected")
-    async def on_disconnected(_transport, _client):
+    @transport.event_handler(disconnect_event)
+    async def on_disconnected(*_args):
         logger.info(f"Client disconnected after {time.monotonic() - started:.0f}s")
         await task.cancel()
 

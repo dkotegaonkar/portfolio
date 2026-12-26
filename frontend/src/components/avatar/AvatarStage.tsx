@@ -20,6 +20,8 @@ type Props = {
   /** Live MuseTalk output. When both are present the canvas takes over. */
   frameBuffer?: AvatarFrameBuffer;
   clock?: PlaybackClock;
+  /** WebRTC: the agent's face as a video track, shown while it speaks. */
+  liveStream?: MediaStream | null;
   className?: string;
 };
 
@@ -41,9 +43,21 @@ export function AvatarStage({
   posterSrc = "/avatar/poster.png",
   frameBuffer,
   clock,
+  liveStream,
   className = "",
 }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const liveRef = useRef<HTMLVideoElement>(null);
+  const live = Boolean(liveStream) && state === "speaking";
+
+  // Attach the WebRTC track once; it keeps playing behind the idle loop so
+  // the switch on "speaking" is instant.
+  useEffect(() => {
+    const element = liveRef.current;
+    if (!element) return;
+    element.srcObject = liveStream ?? null;
+    if (liveStream) void element.play().catch(() => undefined);
+  }, [liveStream]);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [videoFailed, setVideoFailed] = useState(false);
 
@@ -128,6 +142,18 @@ export function AvatarStage({
           streaming ? "opacity-100" : "opacity-0"
         }`}
       />
+
+      {liveStream && (
+        <video
+          ref={liveRef}
+          muted
+          playsInline
+          autoPlay
+          className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-150 ${
+            live ? "opacity-100" : "opacity-0"
+          }`}
+        />
+      )}
 
       {/* Warming up: a still of the same crop, so the switch to the loop is a
           change in motion rather than a change in framing. */}
