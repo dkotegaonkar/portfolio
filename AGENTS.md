@@ -63,7 +63,7 @@ Pipeline per conversation (`agent/bot.py`):
 
 ### Current deploy state
 
-- Live gateway revision: **`LIVE_REVISION`** (tag `webrtc`), built from
+- Live gateway revision: **`portfolio-gateway-00028-vat`** (tag `webrtc`), built from
   `main` (WebRTC via Cloudflare + the WebSocket fallback).
 - Rollback to the previous Pipecat revision (WebSocket only; the site falls
   back by itself only with `?rtc=ws`, so also set Vercel
