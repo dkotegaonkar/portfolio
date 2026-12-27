@@ -103,7 +103,8 @@ image = (
     # One GPU, ever, and only while someone is talking.
     max_containers=1,
     scaledown_window=60,
-    timeout=900,
+    # Requests take seconds; 5 minutes means something is stuck.
+    timeout=300,
     enable_memory_snapshot=True,
     experimental_options={"enable_gpu_snapshot": True},
 )

@@ -7,7 +7,7 @@ import {
   type AgentTranscript,
 } from "@/lib/agentClient";
 import type { AvatarFrameBuffer, PlaybackClock } from "@/lib/avatarSync";
-import { DailyClient, wantsDaily } from "@/lib/dailyClient";
+import { RtcClient, wantsRtc } from "@/lib/rtcClient";
 
 /** Keeps the transcript panel bounded; older turns scroll out of relevance. */
 const MAX_TRANSCRIPT_ENTRIES = 20;
@@ -16,7 +16,7 @@ export function useAgent() {
   const [state, setState] = useState<AgentState>("idle");
   const [transcript, setTranscript] = useState<AgentTranscript[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const clientRef = useRef<AgentClient | DailyClient | null>(null);
+  const clientRef = useRef<AgentClient | RtcClient | null>(null);
   /** WebRTC only: the agent's face as a video stream, and whether to show it. */
   const [stream, setStream] = useState<{ media: MediaStream; video: boolean } | null>(null);
 
@@ -57,8 +57,8 @@ export function useAgent() {
       onStream: (media: MediaStream | null, video: boolean) =>
         setStream(media ? { media, video } : null),
     };
-    const client: AgentClient | DailyClient = wantsDaily()
-      ? new DailyClient(handlers)
+    const client: AgentClient | RtcClient = wantsRtc()
+      ? new RtcClient(handlers)
       : new AgentClient(handlers);
     clientRef.current = client;
 

@@ -3,12 +3,18 @@
 GET  /           -> health check
 WS   /ws/browser -> one conversation over a WebSocket (same path and protocol
                     as the NestJS gateway; what the live site uses)
-POST /session    -> one conversation over WebRTC. Creates a private Daily
-                    room, starts the agent in it, and streams back (as
-                    server-sent events) the room URL and the visitor's token.
-                    The response stays open for the whole conversation: that
-                    keeps Cloud Run's CPU on for the agent, and a visitor who
-                    goes away closes it, which ends the agent.
+POST /session    -> one conversation over WebRTC through the Cloudflare
+                    Realtime SFU (cf_transport.py). Streams server-sent events:
+                    first {"type": "session", "id"}, then the agent's events
+                    (preparing, ready, state, transcript, error, closed). The
+                    response stays open for the whole conversation: that keeps
+                    Cloud Run's CPU on for the agent, and a visitor who goes
+                    away closes it, which ends the agent.
+POST /rtc/{id}/publish          {sdp, mid}  -> {sdp}           visitor's mic
+POST /rtc/{id}/subscribe                    -> {session, sdp}  agent's voice + face (an offer)
+POST /rtc/{id}/subscribe/answer {session, sdp}                 the visitor's answer
+                    These call Cloudflare on the visitor's behalf, so the API
+                    token never reaches the browser.
 
 Run locally:  cd agent && uvicorn app:app --port 8080 --env-file ../backend/.env
 """
@@ -17,7 +23,7 @@ import asyncio
 import json
 import os
 import sys
-import time
+import uuid
 
 import aiohttp
 from fastapi import FastAPI, Request, WebSocket
@@ -25,7 +31,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from loguru import logger
 
-from bot import MAX_SESSION_SECONDS, run_bot, run_daily_bot
+from bot import run_bot, run_cf_bot
 
 logger.remove()
 logger.add(sys.stderr, level=os.getenv("LOG_LEVEL", "INFO"))
@@ -79,78 +85,162 @@ async def browser(websocket: WebSocket):
 
 
 def sse(event: dict) -> str:
-    return f"data: {json.dumps(event)}\n\n"
+    return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+
+class Call:
+    """One WebRTC conversation: the agent's Cloudflare connection and the
+    queue of events streaming to the visitor's page."""
+
+    def __init__(self, http: aiohttp.ClientSession):
+        from cf_transport import CloudflareConnection, CloudflareSFU
+
+        self.id = uuid.uuid4().hex
+        self.http = http
+        self.sfu = CloudflareSFU(http)
+        self.events: asyncio.Queue = asyncio.Queue()
+        self.connection = CloudflareConnection(self.sfu, self.events.put_nowait)
+        self.visitor_session: str | None = None
+
+
+calls: dict[str, Call] = {}
+
+
+def allowed(request: Request) -> bool:
+    origin = request.headers.get("origin")
+    return not origin or origin in allowed_origins()
 
 
 @app.post("/session")
 async def session(request: Request):
     global active
-    origin = request.headers.get("origin")
-    if origin and origin not in allowed_origins():
-        logger.warning(f"Rejected session from origin {origin}")
+    if not allowed(request):
+        logger.warning(f"Rejected session from origin {request.headers.get('origin')}")
         return JSONResponse({"error": "forbidden"}, status_code=403)
-    api_key = os.getenv("DAILY_API_KEY")
-    if not api_key:
+    if not (os.getenv("CLOUDFLARE_APP_ID") and os.getenv("CLOUDFLARE_API_TOKEN")):
         return JSONResponse({"error": "WebRTC is not configured"}, status_code=503)
     if active >= MAX_CONCURRENT:
         return JSONResponse({"error": "Too many active conversations"}, status_code=503)
 
-    from pipecat.transports.daily.utils import (
-        DailyRESTHelper,
-        DailyRoomParams,
-        DailyRoomProperties,
-    )
-
     active += 1
-    expires = time.time() + MAX_SESSION_SECONDS + 120
     http = aiohttp.ClientSession()
-    daily = DailyRESTHelper(daily_api_key=api_key, aiohttp_session=http)
+    call = Call(http)
     try:
-        room = await daily.create_room(DailyRoomParams(
-            privacy="private",
-            properties=DailyRoomProperties(
-                exp=expires, eject_at_room_exp=True, max_participants=2,
-                enable_prejoin_ui=False, enable_chat=False, start_video_off=True,
-            ),
-        ))
-        bot_token = await daily.get_token(room.url, expiry_time=MAX_SESSION_SECONDS + 120, owner=True)
-        user_token = await daily.get_token(room.url, expiry_time=MAX_SESSION_SECONDS + 120, owner=False)
+        await call.connection.publish()
     except Exception:
-        logger.exception("Could not create a Daily room")
+        logger.exception("Could not publish to Cloudflare")
         active -= 1
         await http.close()
         return JSONResponse({"error": "Could not start the conversation"}, status_code=503)
-
-    logger.info(f"Session opened over WebRTC ({active} active), room {room.name}")
+    calls[call.id] = call
+    logger.info(f"Session opened over WebRTC ({active} active)")
 
     async def stream():
         global active
-        bot = asyncio.create_task(run_daily_bot(room.url, bot_token))
+        bot = asyncio.create_task(run_cf_bot(call.connection))
         try:
-            yield sse({"type": "room", "url": room.url, "token": user_token})
+            yield sse({"type": "session", "id": call.id})
+            quiet = 0.0
             while not bot.done():
-                done, _ = await asyncio.wait({bot}, timeout=15)
-                if not done:
-                    yield ": keep-alive\n\n"
-            if bot.exception():
+                # A closed tab only shows up as a disconnect here; without this
+                # check the agent (and its hold on Ditto) outlived the visitor.
+                if await request.is_disconnected():
+                    logger.info("Visitor left; ending the session")
+                    break
+                try:
+                    event = await asyncio.wait_for(call.events.get(), 1)
+                    quiet = 0.0
+                    if isinstance(event, dict):
+                        yield sse(event)
+                except asyncio.TimeoutError:
+                    quiet += 1
+                    if quiet >= 15:
+                        quiet = 0.0
+                        yield ": keep-alive\n\n"
+            while not call.events.empty():
+                event = call.events.get_nowait()
+                if isinstance(event, dict):
+                    yield sse(event)
+            if bot.done() and not bot.cancelled() and bot.exception():
                 logger.opt(exception=bot.exception()).error("Session crashed")
             yield sse({"type": "ended"})
         finally:
-            if not bot.done():
-                bot.cancel()
-                try:
-                    await bot
-                except BaseException:
-                    pass
-            try:
-                await daily.delete_room_by_name(room.name)
-            except Exception as error:
-                logger.warning(f"Could not delete room {room.name}: {error}")
-            await http.close()
+            calls.pop(call.id, None)
             active -= 1
+            # Close the media first: Pipecat's cancel can otherwise wait for
+            # voice nobody is playing any more, and never finish. Then give the
+            # pipeline a few seconds and move on regardless, so a stuck one
+            # can't keep the session (and its GPU) alive.
+            bot.cancel()
+            try:
+                await asyncio.wait_for(asyncio.shield(call.connection.close()), 5)
+            except BaseException:
+                pass
+            if not bot.done():
+                await asyncio.wait({bot}, timeout=5)
+            if not bot.done():
+                logger.warning("Pipeline did not stop within 5s of the session ending")
+            await http.close()
             logger.info(f"Session ended ({active} active)")
 
     return StreamingResponse(
         stream(), media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+async def _call_for(request: Request, call_id: str) -> Call | JSONResponse:
+    if not allowed(request):
+        return JSONResponse({"error": "forbidden"}, status_code=403)
+    call = calls.get(call_id)
+    if not call:
+        return JSONResponse({"error": "no such conversation"}, status_code=404)
+    return call
+
+
+@app.post("/rtc/{call_id}/publish")
+async def rtc_publish(call_id: str, request: Request):
+    from cf_transport import publish_visitor
+
+    call = await _call_for(request, call_id)
+    if isinstance(call, JSONResponse):
+        return call
+    body = await request.json()
+    session_id, answer = await publish_visitor(call.sfu, body["sdp"], str(body["mid"]))
+    call.visitor_session = session_id
+    return {"sdp": answer}
+
+
+@app.post("/rtc/{call_id}/mic")
+async def rtc_mic(call_id: str, request: Request):
+    """The visitor's mic is connected to Cloudflare: now the agent can pull it.
+    Pulled any earlier, Cloudflare hands over a track with no media in it."""
+    call = await _call_for(request, call_id)
+    if isinstance(call, JSONResponse):
+        return call
+    if not call.visitor_session:
+        return JSONResponse({"error": "publish the microphone first"}, status_code=409)
+    asyncio.create_task(call.connection.subscribe_mic(call.visitor_session))
+    return {"ok": True}
+
+
+@app.post("/rtc/{call_id}/subscribe")
+async def rtc_subscribe(call_id: str, request: Request):
+    from cf_transport import subscribe_visitor
+
+    call = await _call_for(request, call_id)
+    if isinstance(call, JSONResponse):
+        return call
+    await call.connection.wait_published()
+    session_id, offer = await subscribe_visitor(call.sfu, call.connection.push_session)
+    return {"session": session_id, "sdp": offer}
+
+
+@app.post("/rtc/{call_id}/subscribe/answer")
+async def rtc_subscribe_answer(call_id: str, request: Request):
+    call = await _call_for(request, call_id)
+    if isinstance(call, JSONResponse):
+        return call
+    body = await request.json()
+    await call.sfu.answer(body["session"], body["sdp"])
+    return {"ok": True}

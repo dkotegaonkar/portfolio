@@ -407,21 +407,38 @@ class _Stream:
         would read the new ones and steal the next turn's frames.
         """
         import queue
+        import time
 
         if self.closed:
             return
         self.closed = True
         sdk = self.sdk
         sdk.stop_event.set()
-        # Wake every worker blocked on an empty queue now, not at its 1s poll.
-        for q in (sdk.audio2motion_queue, sdk.motion_stitch_queue, sdk.warp_f3d_queue,
-                  sdk.decode_f3d_queue, sdk.putback_queue, sdk.writer_queue):
-            try:
-                q.put_nowait(None)
-            except queue.Full:
-                pass
-        for thread in sdk.thread_list:
-            thread.join()
+        queues = (sdk.audio2motion_queue, sdk.motion_stitch_queue, sdk.warp_f3d_queue,
+                  sdk.decode_f3d_queue, sdk.putback_queue, sdk.writer_queue)
+        # Upstream's workers put() into the next stage's bounded queue without
+        # a timeout. Cut off mid-reply, a worker can sit forever on a full
+        # queue whose reader already stopped, and a plain join() then hung
+        # this container (and with it every later request) for good. So keep
+        # emptying the queues, which frees any blocked put(), and wake idle
+        # readers with None, until every worker is gone.
+        deadline = time.monotonic() + 20
+        while any(t.is_alive() for t in sdk.thread_list):
+            for q in queues:
+                try:
+                    while True:
+                        q.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    q.put_nowait(None)
+                except queue.Full:
+                    pass
+            for thread in sdk.thread_list:
+                thread.join(timeout=0.05)
+            if time.monotonic() > deadline:
+                print("abort: worker threads still alive after 20s", flush=True)
+                break
 
     def drain(self) -> None:
         """Move frames the pipeline has finished into `pending`."""
@@ -443,13 +460,19 @@ class _Stream:
 
 @app.cls(
     gpu=GPU_TYPE,
+    # Pasting the face back into the photo and JPEG-encoding every frame run
+    # on the CPU, in parallel with the GPU stages. On Modal's default CPU share
+    # that capped Ditto at ~18 frames a second, below the 25 it must draw.
+    cpu=4.0,
     secrets=[auth],
     # One GPU, ever: the cost ceiling is one L40S, and only while someone talks.
     max_containers=1,
     # Shut down a minute after the last request. A cold start costs a visitor
     # a wait; an idle minute costs credit. Portfolio traffic favours the wait.
     scaledown_window=60,
-    timeout=900,
+    # A request takes about a second; 5 minutes means something is stuck, and
+    # Modal then restarts the container instead of billing for it.
+    timeout=300,
 )
 @modal.concurrent(max_inputs=8)
 class Avatar:
@@ -464,10 +487,16 @@ class Avatar:
         self.lock = threading.Lock()
         self.stream: _Stream | None = None
 
-        # One short silent turn, so TensorRT, CUDA and the face registration
-        # are all paid for here and not on the visitor's first reply.
+        # A few seconds of voice-like sound, so TensorRT, CUDA and the face
+        # registration are all paid for here and not on the visitor's first
+        # reply. One second of silence was not enough: the first real reply
+        # still drew at ~16 frames a second, below the 25 needed, then ~45.
+        import numpy as np
+
+        t = np.arange(24_000 * 5) / 24_000
+        voice = np.sin(2 * np.pi * 180 * t) * (0.5 + 0.5 * np.sin(2 * np.pi * 3 * t)) * 8000
         s = _Stream(self.sdk, "boot", self.cfg)
-        s.feed(b"\x00\x00" * 24_000)
+        s.feed(voice.astype(np.int16).tobytes())
         s.finish()
         print(f"loaded in {time.monotonic() - started:.1f}s; warm-up turn made {len(s.collect())} frames")
 
@@ -535,10 +564,12 @@ class Avatar:
     def web(self):
         import asyncio
         import io
+        import json
         import struct
+        import time
         import wave
 
-        from fastapi import FastAPI, HTTPException, Request
+        from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
         from fastapi.responses import Response
 
         api = FastAPI(docs_url=None, redoc_url=None)
@@ -594,6 +625,123 @@ class Avatar:
             )
             return Response(content=header + body, media_type="application/octet-stream")
 
+        @api.websocket("/stream")
+        async def stream_route(ws: WebSocket):
+            """One connection per conversation, for the WebRTC agent.
+
+            /generate takes the voice in separate requests, which reach this
+            container late and out of order, and Ditto must draw in order: one
+            late request held up every frame after it. Here the voice arrives
+            in order on one connection, and each frame is sent back as soon as
+            it is drawn.
+
+            In:  text {"type": "turn", "turn": n}  starts a reply (ends any other)
+                 binary                             PCM16 mono 24 kHz voice
+                 text {"type": "end", "turn": n}    no more voice for this reply
+            Out: binary <HI turn, frame index> + JPEG, per frame
+                 text {"type": "done", "turn": n}   every frame of that reply sent
+            """
+            expected = os.environ.get("AVATAR_TOKEN")
+            if not expected or ws.headers.get("x-avatar-token") != expected:
+                await ws.close(code=4401)
+                return
+            await ws.accept()
+
+            current: dict = {"turn": None, "stream": None}
+            work: asyncio.Queue = asyncio.Queue()
+            sending = asyncio.Lock()  # pump and "end" both take frames
+
+            def start_turn(turn: int):
+                with self.lock:
+                    if self.stream is not None:
+                        self.stream.abort()
+                    s = self.stream = _Stream(self.sdk, f"ws-{turn}", self.cfg)
+                return s
+
+            def take(s):
+                s.drain()
+                frames, s.pending = s.pending, []
+                first = s.returned
+                s.returned += len(frames)
+                return first, [self._encode(f) for f in frames]
+
+            async def send_frames(turn: int, s) -> None:
+                async with sending:
+                    first, jpegs = await asyncio.to_thread(take, s)
+                    for i, jpeg in enumerate(jpegs):
+                        await ws.send_bytes(struct.pack("<HI", turn, first + i) + jpeg)
+                        current["bytes"] = current.get("bytes", 0) + len(jpeg)
+
+            async def worker():
+                try:
+                    await _worker()
+                except Exception as error:  # noqa: BLE001 - logged, connection closed
+                    print(f"stream worker failed: {error!r}", flush=True)
+                    await ws.close(code=1011)
+
+            async def _worker():
+                # Feeding, finishing and starting run one at a time, in order.
+                while True:
+                    kind, turn, data = await work.get()
+                    if kind == "turn":
+                        current["stream"] = await asyncio.to_thread(start_turn, turn)
+                        current["turn"] = turn
+                        current["started"] = time.monotonic()
+                        current["bytes"] = 0
+                        continue
+                    s = current["stream"]
+                    if s is None or turn != current["turn"] or self.stream is not s or s.closed:
+                        continue
+                    if kind == "audio":
+                        await asyncio.to_thread(s.feed, data)
+                    elif kind == "end":
+                        await asyncio.to_thread(s.finish)
+                        drawn = time.monotonic() - current["started"]
+                        await send_frames(turn, s)
+                        await ws.send_text(json.dumps({
+                            "type": "done", "turn": turn, "frames": s.returned,
+                            "drawn_s": round(drawn, 2),
+                            "sent_s": round(time.monotonic() - current["started"], 2),
+                            "kb": current["bytes"] // 1024,
+                        }))
+
+            async def pump():
+                # Frames go out as soon as they are drawn.
+                while True:
+                    await asyncio.sleep(0.02)
+                    s, turn = current["stream"], current["turn"]
+                    if s is not None and self.stream is s and not s.closed:
+                        await send_frames(turn, s)
+
+            tasks = [asyncio.create_task(worker()), asyncio.create_task(pump())]
+            try:
+                while True:
+                    message = await ws.receive()
+                    if message["type"] == "websocket.disconnect":
+                        break
+                    if message.get("bytes"):
+                        work.put_nowait(("audio", current.get("next_turn"), message["bytes"]))
+                    elif message.get("text"):
+                        event = json.loads(message["text"])
+                        turn = int(event.get("turn", 0))
+                        if event.get("type") == "turn":
+                            current["next_turn"] = turn
+                            work.put_nowait(("turn", turn, None))
+                        elif event.get("type") == "end":
+                            work.put_nowait(("end", turn, None))
+            except WebSocketDisconnect:
+                pass
+            finally:
+                for task in tasks:
+                    task.cancel()
+                s = current["stream"]
+                if s is not None:
+                    def stop():
+                        with self.lock:
+                            if self.stream is s:
+                                s.abort()
+                    await asyncio.to_thread(stop)
+
         return api
 
 
@@ -644,7 +792,7 @@ def render_idle(cfg: dict, seconds: float = 4.0) -> dict:
     return _render(sdk, cfg, b"\x00\x00" * int(24_000 * seconds), VIEW_SIZE, 92, "idle")
 
 
-@app.cls(gpu=GPU_TYPE, max_containers=1, scaledown_window=120, timeout=900)
+@app.cls(gpu=GPU_TYPE, max_containers=1, scaledown_window=60, timeout=300)
 class Previewer:
     """Renders preview clips for tune.py. Separate from the live service, so
     tuning never disturbs a visitor's conversation and vice versa."""

@@ -197,15 +197,16 @@ async def run_bot(websocket: WebSocket) -> None:
     )
 
 
-async def run_daily_bot(room_url: str, token: str) -> None:
-    """One conversation over WebRTC: the agent joins the visitor's Daily room."""
-    from pipecat.transports.daily.transport import DailyParams, DailyTransport
+async def run_cf_bot(connection) -> None:
+    """One conversation over WebRTC through the Cloudflare Realtime SFU
+    (cf_transport.py). The connection is already published; the visitor's
+    mic is pulled once they publish it."""
+    from pipecat.transports.base_transport import TransportParams
+    from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 
-    transport = DailyTransport(
-        room_url,
-        token,
-        "Dhruv",
-        DailyParams(
+    transport = SmallWebRTCTransport(
+        webrtc_connection=connection,
+        params=TransportParams(
             audio_in_enabled=True,
             audio_in_sample_rate=INPUT_SAMPLE_RATE,
             audio_out_enabled=True,
@@ -219,7 +220,7 @@ async def run_daily_bot(room_url: str, token: str) -> None:
     )
     await run_session(
         transport, rtc=True,
-        connect_event="on_first_participant_joined", disconnect_event="on_participant_left",
+        connect_event="on_client_connected", disconnect_event="on_client_disconnected",
     )
 
 
