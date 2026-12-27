@@ -57,6 +57,7 @@ GROQ_MODEL = os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b")
 LLM_MODEL = os.getenv("LLM_MODEL", "gemini-3.5-flash-lite")
 MAX_SESSION_SECONDS = float(os.getenv("MAX_SESSION_SECONDS", 300))
 IDLE_TIMEOUT_SECONDS = float(os.getenv("IDLE_TIMEOUT_SECONDS", 45))
+MIC_GONE_S = 8.0  # WebRTC: no mic packets this long means the visitor left
 VOICE_SPEED = float(os.getenv("VOICE_SPEED", 0) or 0) or None
 BUSY_MESSAGE = "Dhruv's AI is busy right now. Please try again in a minute."
 
@@ -145,6 +146,9 @@ class MicGate(FrameProcessor):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.ready = False
+        # A connected page sends its mic nonstop, silence included, so this
+        # going stale means the visitor is gone (see run_session's watchdog).
+        self.last_audio = time.monotonic()
         self._speaking = False
         self._replying = False
         self._closed_until = 0.0
@@ -161,7 +165,9 @@ class MicGate(FrameProcessor):
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self._speaking = False
             self._closed_until = time.monotonic() + self.TAIL_S
-        elif isinstance(frame, InputAudioRawFrame) and (
+        if isinstance(frame, InputAudioRawFrame):
+            self.last_audio = time.monotonic()
+        if isinstance(frame, InputAudioRawFrame) and (
             not self.ready or self._replying or self._speaking
             or time.monotonic() < self._closed_until
         ):
@@ -259,6 +265,7 @@ async def run_session(transport, *, rtc: bool, connect_event: str, disconnect_ev
 
     idle_timer: asyncio.TimerHandle | None = None
     limit_timer: asyncio.TimerHandle | None = None
+    watchdog: asyncio.Task | None = None
     ending = False
     task: PipelineTask | None = None
 
@@ -335,9 +342,10 @@ async def run_session(transport, *, rtc: bool, connect_event: str, disconnect_ev
             return
         logger.info(f"Ready after {time.monotonic() - started:.1f}s")
         await task.queue_frame(ClientEventUrgent(message={"type": "ready"}))
+        nonlocal limit_timer, watchdog
         if gate:
             gate.ready = True
-        nonlocal limit_timer
+            watchdog = asyncio.get_running_loop().create_task(watch_mic(gate))
         limit_timer = asyncio.get_running_loop().call_later(
             MAX_SESSION_SECONDS, later, "time limit reached"
         )
@@ -345,6 +353,18 @@ async def run_session(transport, *, rtc: bool, connect_event: str, disconnect_ev
         await task.queue_frame(
             LLMMessagesAppendFrame(messages=[{"role": "user", "content": GREETING_PROMPT}], run_llm=True)
         )
+
+    async def watch_mic(gate: MicGate) -> None:
+        # Over WebRTC, Cloud Run's front end does not always pass on a closed
+        # tab to the /session stream, so the agent (and the one Ditto stream)
+        # would wait for the idle timeout. The mic going quiet is the sign.
+        gate.last_audio = time.monotonic()
+        while True:
+            await asyncio.sleep(2)
+            if time.monotonic() - gate.last_audio > MIC_GONE_S:
+                logger.info(f"Visitor's microphone stopped for {MIC_GONE_S:.0f}s; ending the session")
+                await task.cancel()
+                return
 
     @transport.event_handler(disconnect_event)
     async def on_disconnected(*_args):
@@ -359,6 +379,8 @@ async def run_session(transport, *, rtc: bool, connect_event: str, disconnect_ev
         for timer in (idle_timer, limit_timer):
             if timer:
                 timer.cancel()
+        if watchdog:
+            watchdog.cancel()
         await http.close()
 
 
