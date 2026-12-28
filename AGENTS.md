@@ -3,9 +3,10 @@
 Context for an AI coding agent (or a person) picking this project up. It
 records how the system works today, how it is deployed, what was decided and
 why, and the rules to follow. Read it fully before changing anything.
-`DEPLOY.md` has step-by-step deploy commands; `README.md` is the public intro.
+`DEPLOY.md` has step-by-step deploy commands; `README.md` is the public intro
+(architecture, tech stack, diagram in `docs/architecture.svg`).
 
-Last updated: 2026-12-27.
+Last updated: 2026-12-28.
 
 ## What this is
 
@@ -76,7 +77,8 @@ Pipeline per conversation (`agent/bot.py`):
   ```
   gcloud run services update-traffic portfolio-gateway --project dhruv-portfolio-518212 --region us-east1 --to-revisions portfolio-gateway-00012-mxw=100
   ```
-- Modal: `portfolio-voice-maya` (live), `portfolio-avatar-ditto` (live). Test apps
+- Modal: `portfolio-voice-maya` (live), `portfolio-avatar-ditto` (live). The old
+  MuseTalk app `portfolio-avatar` was stopped on 2026-12-28. Test apps
   (`portfolio-voice-dev`) are stopped; Cloud Run test service `portfolio-agent` deleted.
 - Voice sample: `/ref.wav` in Modal volume `portfolio-voice` (from the user's
   `voice-preview.mp3`, 9.7 s); `REF_TEXT` in avatar/voice_app.py is its exact transcript.
@@ -163,7 +165,8 @@ Pipeline per conversation (`agent/bot.py`):
   tuner to preview and apply settings. Mouth/teeth settings were tuned.
 - Returns only the changing face patch, composited client-side over a
   preloaded frame pack. 60 s scale-down, warm-up does a throwaway inference.
-- `avatar/modal_app.py` is the old MuseTalk service (replaced by Ditto).
+- `avatar/modal_app.py` is the old MuseTalk service (replaced by Ditto). Its
+  Modal app `portfolio-avatar` is stopped; `modal deploy` would bring it back.
 
 ### Frontend (`frontend/`)
 - Two views of the same content, chosen on first visit: `dev` (terminal /
@@ -188,7 +191,7 @@ Pipeline per conversation (`agent/bot.py`):
 - **Everything must stay free.** Cloud Run free tier, Vercel free, Modal's
   monthly free credit (GPUs scale to zero 60 s after a conversation, max 1
   container each), Groq and Gemini free tiers. Don't add paid services without
-  asking. A $1 budget alert exists on the GCP project.
+  asking. A ₹100 monthly budget alert exists on the GCP project.
 - **Pipecat STT → LLM → TTS replaced Gemini Live** so the reply could use the
   cloned voice with natural pacing. Gemini Live's text arrived at speaking pace,
   which caused pauses and a frozen mouth.
