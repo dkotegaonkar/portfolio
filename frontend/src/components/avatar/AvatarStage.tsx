@@ -55,6 +55,7 @@ export function AvatarStage({
   useEffect(() => {
     const element = liveRef.current;
     if (!element) return;
+    // Flow (38): the voice + face stream from Cloudflare plays in the avatar <video>.
     element.srcObject = liveStream ?? null;
     if (liveStream) void element.play().catch(() => undefined);
   }, [liveStream]);

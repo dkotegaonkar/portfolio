@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { AvatarStage, type AvatarState } from "@/components/avatar/AvatarStage";
 import { Window } from "@/components/term/Window";
 import type { AgentState } from "@/lib/agentClient";
+import { avatarAsset, useAvatarName } from "@/lib/avatar";
 import { useAgentContext } from "./AgentProvider";
 
 /**
@@ -15,9 +16,11 @@ import { useAgentContext } from "./AgentProvider";
  * while they read the rest of the page. Out of view with no conversation, a
  * small launcher takes its place.
  */
+// Flow (3b): the panel's "start conversation" button calls start() / stop() on the same shared agent.
 export function AgentPanel() {
   const { state, transcript, error, active, video, stream, start, stop } =
     useAgentContext();
+  const avatar = useAvatarName();
   const anchorRef = useRef<HTMLDivElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
   const [inView, setInView] = useState(true);
@@ -91,7 +94,8 @@ export function AgentPanel() {
           >
             <AvatarStage
               state={toAvatarState(state)}
-              idleSrc="/avatar/idle.mp4"
+              idleSrc={avatarAsset("idle.mp4", avatar)}
+              posterSrc={avatarAsset("poster.png", avatar)}
               frameBuffer={video?.frameBuffer}
               clock={video?.clock}
               liveStream={stream?.video ? stream.media : null}
@@ -179,7 +183,7 @@ export function AgentPanel() {
           <span className="relative">
             <span className="animate-pulse-ring absolute inset-0 rounded-full bg-accent/40" />
             <img
-              src="/avatar/poster.png"
+              src={avatarAsset("poster.png", avatar)}
               alt=""
               className="relative h-9 w-9 rounded-full object-cover"
             />

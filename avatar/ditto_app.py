@@ -67,6 +67,39 @@ CONFIG_REMOTE = "/root/avatar/ditto_config.json"
 
 VIEW_SIZE = 512  # frames.bin, poster and the box frames are drawn into
 
+# Avatars the site can ask for with ?avatar=<name>. "dhruv" is the default and
+# uses ditto_config.json as tuned. Another avatar is its own photo plus the
+# settings that differ from that config. "lenient" marks a drawn face: Ditto's
+# face detector (trained on photos) scores it below its 0.5 cut-off, and
+# MediaPipe finds no eyes in it, so such an avatar is detected at a lower
+# threshold and gets neutral eye values, with Ditto's eye motion off.
+DEFAULT_AVATAR = "dhruv"
+AVATARS = {
+    "dhruv": {"local": PHOTO_LOCAL, "photo": PHOTO, "overrides": {}, "lenient": False},
+    "bakugo": {
+        "local": HERE / "source" / "bakugo.jpeg",
+        "photo": "/root/avatar/bakugo.jpeg",
+        "overrides": {
+            "source_x": 0, "source_y": 0, "source_side": 554,
+            "view_x": 0, "view_y": 0, "view_side": 554,
+            "drive_eye": "off",
+        },
+        "lenient": True,
+    },
+}
+LENIENT_DET_THRESH = 0.05
+
+
+def avatar_config(base: dict, name: str) -> dict:
+    """The config for one avatar: the tuned config, its photo and its overrides."""
+    spec = AVATARS.get(name) or AVATARS[DEFAULT_AVATAR]
+    cfg = dict(base)
+    cfg.update(spec["overrides"])
+    cfg["avatar"] = name if name in AVATARS else DEFAULT_AVATAR
+    cfg["photo"] = spec["photo"]
+    cfg["lenient"] = spec["lenient"]
+    return cfg
+
 # Every tunable setting. tune.py builds its form from this list, so a field
 # added here shows up in the browser with no other change.
 #
@@ -210,10 +243,15 @@ def source_image(cfg: dict) -> str:
     """Crop and scale the photo for Ditto, once per distinct framing."""
     import cv2
 
+    photo = cfg.get("photo", PHOTO)
+    name = cfg.get("avatar", DEFAULT_AVATAR)
     key = f"{cfg['source_x']}-{cfg['source_y']}-{cfg['source_side']}-{cfg['ditto_size']}"
-    path = f"/tmp/ditto-source-{key}.png"
+    # A lenient avatar's file name carries "-lenient-": _load_sdk's
+    # registration reads it to relax face detection for that photo only.
+    tag = "-lenient-" if cfg.get("lenient") else "-"
+    path = f"/tmp/ditto-source-{name}{tag}{key}.png"
     if not os.path.exists(path):
-        im = cv2.imread(PHOTO)
+        im = cv2.imread(photo)
         x, y, side = cfg["source_x"], cfg["source_y"], cfg["source_side"]
         crop = im[y : y + side, x : x + side]
         if crop.shape[0] != side or crop.shape[1] != side:
@@ -291,6 +329,7 @@ image = (
     .run_commands(f"cd {DITTO_DIR} && python -c 'import core.utils.blend'")
     .env({"PYTHONUNBUFFERED": "1", "CUDA_MODULE_LOADING": "LAZY"})
     .add_local_file(PHOTO_LOCAL, PHOTO, copy=True)
+    .add_local_file(AVATARS["bakugo"]["local"], AVATARS["bakugo"]["photo"], copy=True)
     # Last, so saving a new config rebuilds one tiny layer.
     .add_local_file(CONFIG_LOCAL, CONFIG_REMOTE, copy=True)
 )
@@ -338,6 +377,36 @@ def _load_sdk():
 
     sdk = LiveSDK(cfg_pkl=CFG_PKL, data_root=DATA_ROOT)
 
+    # A drawn face (a "lenient" avatar) needs a lower detection threshold and
+    # neutral eye values: see AVATARS. Both apply only while such a photo is
+    # being registered, so the default avatar is detected exactly as before.
+    import numpy as np
+    import core.aux_models.insightface_det as det_module
+    import core.atomic_components.source2info as s2i_module
+
+    lenient = {"on": False}
+    detector = next(c for c in vars(det_module).values() if isinstance(c, type) and hasattr(c, "detect"))
+    detect = detector.detect
+
+    def lenient_detect(self, img, input_size=None, max_num=0, metric="default", det_thresh=None):
+        if lenient["on"] and det_thresh is None:
+            det_thresh = LENIENT_DET_THRESH
+        return detect(self, img, input_size, max_num, metric, det_thresh)
+
+    detector.detect = lenient_detect
+    source2info = next(c for c in vars(s2i_module).values() if isinstance(c, type) and hasattr(c, "_get_eye_info"))
+    eye_info = source2info._get_eye_info
+
+    def lenient_eye_info(self, img):
+        if not lenient["on"]:
+            return eye_info(self, img)
+        try:
+            return eye_info(self, img)
+        except Exception:
+            return [np.array([[0.3, 0.3]], dtype=np.float32), np.zeros((1, 6), dtype=np.float32)]
+
+    source2info._get_eye_info = lenient_eye_info
+
     # Face detection, landmarks and appearance features of the photo are the
     # same every turn, so compute them once.
     register = sdk.avatar_registrar
@@ -346,7 +415,11 @@ def _load_sdk():
     def registered(path, **kwargs):
         key = (path, tuple(sorted((k, repr(v)) for k, v in kwargs.items())))
         if key not in cache:
-            cache[key] = register(path, **kwargs)
+            lenient["on"] = "-lenient-" in str(path)
+            try:
+                cache[key] = register(path, **kwargs)
+            finally:
+                lenient["on"] = False
         return cache[key]
 
     sdk.avatar_registrar = registered
@@ -482,7 +555,9 @@ class Avatar:
         import time
 
         started = time.monotonic()
-        self.cfg = load_config()
+        base = load_config()
+        self.cfgs = {name: avatar_config(base, name) for name in AVATARS}
+        self.cfg = self.cfgs[DEFAULT_AVATAR]
         self.sdk = _load_sdk()
         self.lock = threading.Lock()
         self.stream: _Stream | None = None
@@ -499,9 +574,19 @@ class Avatar:
         s.feed(voice.astype(np.int16).tobytes())
         s.finish()
         print(f"loaded in {time.monotonic() - started:.1f}s; warm-up turn made {len(s.collect())} frames")
+        # Register every other avatar's photo now too (a second of sound
+        # each), so a visitor's first reply doesn't pay for it.
+        for name, cfg in self.cfgs.items():
+            if name == DEFAULT_AVATAR:
+                continue
+            s = _Stream(self.sdk, f"boot-{name}", cfg)
+            s.feed(voice[:24_000].astype(np.int16).tobytes())
+            s.finish()
+            print(f"avatar {name}: warm-up made {len(s.collect())} frames")
 
-    def _encode(self, rgb) -> bytes:
-        return encode_frame(rgb, self.cfg, int(self.cfg["transport_size"]), int(self.cfg["jpeg_quality"]))
+    def _encode(self, rgb, cfg: dict | None = None) -> bytes:
+        cfg = cfg or self.cfg
+        return encode_frame(rgb, cfg, int(cfg["transport_size"]), int(cfg["jpeg_quality"]))
 
     def _step(self, session: str, offset: int, pcm: bytes, final: bool):
         """Feed one chunk in order and return the frames ready so far."""
@@ -581,6 +666,7 @@ class Avatar:
             if request.headers.get("x-avatar-token") != expected:
                 raise HTTPException(401, "bad token")
 
+        # Flow (53): called by avatar_rtc.py warm() (Flow 51): answers once the models are loaded and warmed up.
         @api.post("/warm")
         async def warm_route(request: Request):
             # Reaching this handler at all means @modal.enter has finished.
@@ -625,6 +711,7 @@ class Avatar:
             )
             return Response(content=header + body, media_type="application/octet-stream")
 
+        # Flow (65): one per conversation (avatar_rtc.py, Flow 64): voice in, numbered JPEG frames out, {type: done} per reply.
         @api.websocket("/stream")
         async def stream_route(ws: WebSocket):
             """One connection per conversation, for the WebRTC agent.
@@ -640,12 +727,15 @@ class Avatar:
                  text {"type": "end", "turn": n}    no more voice for this reply
             Out: binary <HI turn, frame index> + JPEG, per frame
                  text {"type": "done", "turn": n}   every frame of that reply sent
+
+            ?avatar=<name> picks the face (AVATARS); unknown or missing = dhruv.
             """
             expected = os.environ.get("AVATAR_TOKEN")
             if not expected or ws.headers.get("x-avatar-token") != expected:
                 await ws.close(code=4401)
                 return
             await ws.accept()
+            cfg = self.cfgs.get(ws.query_params.get("avatar") or DEFAULT_AVATAR, self.cfg)
 
             current: dict = {"turn": None, "stream": None}
             work: asyncio.Queue = asyncio.Queue()
@@ -655,7 +745,7 @@ class Avatar:
                 with self.lock:
                     if self.stream is not None:
                         self.stream.abort()
-                    s = self.stream = _Stream(self.sdk, f"ws-{turn}", self.cfg)
+                    s = self.stream = _Stream(self.sdk, f"ws-{turn}", cfg)
                 return s
 
             def take(s):
@@ -663,7 +753,7 @@ class Avatar:
                 frames, s.pending = s.pending, []
                 first = s.returned
                 s.returned += len(frames)
-                return first, [self._encode(f) for f in frames]
+                return first, [self._encode(f, cfg) for f in frames]
 
             async def send_frames(turn: int, s) -> None:
                 async with sending:
@@ -840,13 +930,14 @@ class Previewer:
 
 
 @app.local_entrypoint()
-def make_assets(seconds: float = 4.0):
-    cfg = load_config(CONFIG_LOCAL)
+def make_assets(seconds: float = 4.0, avatar: str = DEFAULT_AVATAR):
+    cfg = avatar_config(load_config(CONFIG_LOCAL), avatar)
     _make_assets(cfg, seconds)
 
 
 def _make_assets(cfg: dict, seconds: float = 4.0):
-    """Write poster.png, frames.bin and idle.mp4 into frontend/public/avatar.
+    """Write poster.png, frames.bin and idle.mp4 into frontend/public/avatar
+    (frontend/public/avatar/<name> for an avatar other than the default).
 
     The poster comes straight from the photo; the idle loop is Ditto's own
     silent take, played forward then backward so it loops without a seam.
@@ -855,12 +946,16 @@ def _make_assets(cfg: dict, seconds: float = 4.0):
     import subprocess
     import tempfile
 
+    name = cfg.get("avatar", DEFAULT_AVATAR)
     out = HERE.parent / "frontend" / "public" / "avatar"
+    if name != DEFAULT_AVATAR:
+        out = out / name
     out.mkdir(parents=True, exist_ok=True)
+    photo_local = (AVATARS.get(name) or AVATARS[DEFAULT_AVATAR])["local"]
 
     vx, vy, vs = cfg["view_x"], cfg["view_y"], cfg["view_side"]
     subprocess.run(
-        ["ffmpeg", "-loglevel", "error", "-y", "-i", str(PHOTO_LOCAL),
+        ["ffmpeg", "-loglevel", "error", "-y", "-i", str(photo_local),
          "-vf", f"crop={vs}:{vs}:{vx}:{vy},scale={VIEW_SIZE}:{VIEW_SIZE}:flags=lanczos",
          str(out / "poster.png")],
         check=True,

@@ -34,6 +34,7 @@ export function useAgent() {
     setStream(null);
   }, []);
 
+  // Flow (4): start(): handlers copy the client's state, transcript and video stream into React state.
   const start = useCallback(async () => {
     if (clientRef.current) return;
     setError(null);
@@ -57,12 +58,14 @@ export function useAgent() {
       onStream: (media: MediaStream | null, video: boolean) =>
         setStream(media ? { media, video } : null),
     };
+    // Flow (5): WebRTC client by default; the WebSocket client when the URL has ?rtc=ws.
     const client: AgentClient | RtcClient = wantsRtc()
       ? new RtcClient(handlers)
       : new AgentClient(handlers);
     clientRef.current = client;
 
     try {
+      // Flow (6): RtcClient.start() in lib/rtcClient.ts (Flow 7).
       await client.start();
       if (client instanceof AgentClient) {
         const clock = client.playbackClock;

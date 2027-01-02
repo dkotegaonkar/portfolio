@@ -21,6 +21,7 @@
  * MicGate), so the mic simply stays on.
  */
 import type { AgentHandlers, AgentState } from "./agentClient";
+import { avatarName } from "./avatar";
 
 const ICE_SERVERS: RTCIceServer[] = [{ urls: "stun:stun.cloudflare.com:3478" }];
 
@@ -42,6 +43,7 @@ type ServerEvent =
   | { type: "ended" };
 
 /** The agent's HTTP base URL, derived from the WebSocket URL the site already has. */
+// Flow (11): Cloud Run's HTTPS base address, derived from NEXT_PUBLIC_AGENT_WS_URL.
 export function agentHttpUrl(): string {
   const ws = process.env.NEXT_PUBLIC_AGENT_WS_URL;
   if (ws) {
@@ -156,16 +158,20 @@ export class RtcClient {
 
   constructor(private handlers: RtcHandlers = {}) {}
 
+  // Flow (7): the whole connection sequence: mic permission, session, publish + subscribe.
   async start(): Promise<void> {
     this.stopped = false;
     this.setState("connecting");
     try {
       // Ask for the mic first: if the visitor says no, no agent is started.
+      // Flow (8): mic permission first; if the visitor refuses, nothing starts on the server.
       this.mic = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
+      // Flow (9): POST /session (agent/app.py, Flow 13); resolves with the conversation id.
       const id = await this.openSession();
       const base = `${agentHttpUrl()}/rtc/${id}`;
+      // Flow (12): send the mic (Flow 22) and receive voice + face (Flow 31) in parallel.
       await Promise.all([this.publish(base), this.subscribe(base)]);
     } catch (error) {
       if (!this.stopped) {
@@ -189,7 +195,9 @@ export class RtcClient {
     return new Promise((resolve, reject) => {
       let settled = false;
       const run = async () => {
-        const response = await fetch(`${agentHttpUrl()}/session`, {
+        const avatar = avatarName();
+        const query = avatar === "dhruv" ? "" : `?avatar=${avatar}`;
+        const response = await fetch(`${agentHttpUrl()}/session${query}`, {
           method: "POST",
           signal: controller.signal,
         });
@@ -219,6 +227,7 @@ export class RtcClient {
               .join("");
             if (!data) continue; // keep-alive comment
             const event = JSON.parse(data) as ServerEvent;
+            // Flow (10): the first SSE event is the agent's conversation id (not a Cloudflare id); later events go to handleEvent() (Flow 55).
             if (event.type === "session") {
               if (!settled) {
                 settled = true;
@@ -255,16 +264,19 @@ export class RtcClient {
   }
 
   /** Sends the microphone to Cloudflare. */
+  // Flow (22): first peer connection: send-only mic, STUN at stun.cloudflare.com, then an SDP offer.
   private async publish(base: string): Promise<void> {
     const pc = this.newPeerConnection();
     this.push = pc;
     const track = this.mic!.getAudioTracks()[0];
     const transceiver = pc.addTransceiver(track, { direction: "sendonly" });
     await pc.setLocalDescription(await pc.createOffer());
+    // Flow (23): the offer goes to Cloud Run, never to Cloudflare: only Cloud Run holds the API token (app.py, Flow 24).
     const { sdp } = await postJson<{ sdp: string }>(`${base}/publish`, {
       sdp: pc.localDescription!.sdp,
       mid: transceiver.mid,
     });
+    // Flow (26): with Cloudflare's answer applied, ICE + DTLS run directly with Cloudflare and the mic audio flows (Flow 27: wait for connected).
     await pc.setRemoteDescription({ type: "answer", sdp });
     // Only now can the agent pull the mic: pulled before any audio reached
     // Cloudflare, it gets an empty track and never hears the visitor.
@@ -278,10 +290,12 @@ export class RtcClient {
         }
       });
     });
+    // Flow (28): tell the agent the mic is live; it pulls it now (cf_transport.py subscribe_mic, Flow 30).
     await postJson(`${base}/mic`);
   }
 
   /** Receives the agent's voice and face from Cloudflare. */
+  // Flow (31): second peer connection: receives the agent's voice (to <audio>) and face (to onStream -> AvatarStage).
   private async subscribe(base: string): Promise<void> {
     const pc = this.newPeerConnection();
     this.pull = pc;
@@ -297,16 +311,20 @@ export class RtcClient {
         this.handlers.onStream?.(this.stream, this.video);
       }
     });
+    // Flow (32): Cloud Run pulls the agent's voice + face into a new Cloudflare session (Flow 34); here Cloudflare makes the offer.
     const offer = await postJson<{ session: string; sdp: string }>(`${base}/subscribe`);
+    // Flow (35): oneStream() puts voice and face in one media stream, so Chrome keeps the lips in sync.
     await pc.setRemoteDescription({ type: "offer", sdp: oneStream(offer.sdp) });
     this.stopStats = logStats(pc);
     await pc.setLocalDescription(await pc.createAnswer());
+    // Flow (36): our answer goes back through Cloud Run to Cloudflare (app.py, Flow 37).
     await postJson(`${base}/subscribe/answer`, {
       session: offer.session,
       sdp: pc.localDescription!.sdp,
     });
   }
 
+  // Flow (55, 70): SSE events from the agent: preparing / ready (GPU warm-up), state (speaking / listening), transcript, closed, error.
   private handleEvent(event: ServerEvent): void {
     switch (event.type) {
       case "preparing":
@@ -362,6 +380,7 @@ export class RtcClient {
   }
 
   /** Ends the call. keepError leaves an "error" state on screen. */
+  // Flow (74): close both peer connections, stop the mic and end the session stream.
   async stop(keepError = false): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;

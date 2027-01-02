@@ -67,6 +67,7 @@ class WhisperSTT(SegmentedSTTService):
     def can_generate_metrics(self) -> bool:
         return True
 
+    # Flow (58): one visitor utterance as a WAV -> Modal /transcribe (voice_app.py, Flow 59) -> text for the LLM.
     async def run_stt(self, audio: bytes) -> AsyncGenerator[Frame, None]:
         try:
             async with self._session.post(
@@ -119,6 +120,7 @@ class MayaTTS(TTSService):
         """Forget the last reply's language: the visitor may have switched."""
         self._language = None
 
+    # Flow (61): each sentence of the reply -> Modal /speak (Flow 62) -> streamed PCM 24 kHz, passed on to Ditto.
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame, None]:
         self._language = detect_language(strip_tags(text), self._language)
         for kind, value in split_speech(text):

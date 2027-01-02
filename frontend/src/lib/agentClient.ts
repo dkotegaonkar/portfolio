@@ -9,6 +9,7 @@
  *   both directions   text   : JSON events
  */
 import { AvatarFrameBuffer, PlaybackClock, OUTPUT_SAMPLE_RATE } from "./avatarSync";
+import { avatarAsset } from "./avatar";
 import { FramePack } from "./framePack";
 
 export const INPUT_SAMPLE_RATE = 16_000;
@@ -63,7 +64,7 @@ const AUDIO_HEADER_BYTES = 5; // tag + uint32 sampleOffset
 const VIDEO_HEADER_BYTES = 16;
 
 /** Packed source frames the patches are composited over. */
-const FRAME_PACK_URL = "/avatar/frames.bin";
+const frameUrl = () => avatarAsset("frames.bin");
 
 /**
  * Console tracing for lip sync. On by default while this is being tuned —
@@ -186,7 +187,7 @@ export class AgentClient {
 
     // Fire and forget: patches cannot be composited without it, but it must
     // not block the socket or the microphone prompt.
-    this.framePackLoad = FramePack.load(FRAME_PACK_URL)
+    this.framePackLoad = FramePack.load(frameUrl())
       .then((pack) => {
         this.framePack = pack;
       })

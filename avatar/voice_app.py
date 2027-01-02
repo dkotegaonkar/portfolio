@@ -110,6 +110,7 @@ image = (
 )
 @modal.concurrent(max_inputs=4)
 class Voice:
+    # Flow (52): loads Whisper and Maya; Modal restores this from a GPU snapshot (~11-17 s instead of ~86 s).
     @modal.enter(snap=True)
     def load(self):
         started = time.monotonic()
@@ -186,11 +187,13 @@ class Voice:
             if request.headers.get("x-avatar-token") != expected:
                 raise HTTPException(401, "bad token")
 
+        # Flow (52): called by bot.py warm_voice() (Flow 51): answers once the models can serve.
         @api.post("/warm")
         async def warm_route(request: Request):
             authorize(request)
             return {"status": "warm", "model": "maya2-native", "voice": VOICE}
 
+        # Flow (59): speech-to-text for WhisperSTT (speech.py, Flow 58).
         @api.post("/transcribe")
         async def transcribe_route(request: Request):
             import asyncio
@@ -214,6 +217,7 @@ class Voice:
             # The GPU work runs in a thread so speech generation keeps streaming.
             return await asyncio.to_thread(self._transcribe, audio)
 
+        # Flow (62): the cloned voice for MayaTTS (speech.py, Flow 61), streamed as PCM16 24 kHz.
         @api.post("/speak")
         async def speak_route(request: Request):
             authorize(request)

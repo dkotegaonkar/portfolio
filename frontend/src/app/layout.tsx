@@ -76,6 +76,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           Skip to content
         </a>
 
+        {/* Flow (1): every page sits inside AgentProvider, so the hero button and the agent panel share one conversation. */}
         <AgentProvider>
           <Nav />
           <main className="flex-1 dev:pb-8">{children}</main>

@@ -88,8 +88,10 @@ class Turn:
 
 class DittoAvatarRTC(FrameProcessor):
     def __init__(self, *, endpoint: str | None, token: str | None,
-                 session: aiohttp.ClientSession, on_turn_end=None, on_reply=None, **kwargs):
+                 session: aiohttp.ClientSession, on_turn_end=None, on_reply=None,
+                 avatar: str = "", **kwargs):
         super().__init__(**kwargs)
+        self._avatar = avatar  # which face Ditto animates; "" = its default
         self._on_reply = on_reply  # on_reply(True) when a reply starts, (False) once all of it is sent
         self._endpoint = endpoint
         self._token = token
@@ -105,6 +107,7 @@ class DittoAvatarRTC(FrameProcessor):
         self._turns: dict[int, Turn] = {}  # replies Ditto may still send frames for
         self._context_id: str | None = None
 
+    # Flow (51): wake the Ditto container (ditto_app.py /warm, Flow 53).
     async def warm(self) -> bool:
         if not self.enabled:
             logger.warning("Lip sync disabled: AVATAR_ENDPOINT / AVATAR_TOKEN not set")
@@ -129,12 +132,15 @@ class DittoAvatarRTC(FrameProcessor):
         logger.info(f"Avatar ready in {round((time.monotonic() - started) * 1000)}ms")
         return True
 
+    # Flow (64): one WebSocket to Ditto's /stream for the whole conversation.
     async def _connect(self) -> bool:
         """One WebSocket to Ditto for the whole conversation (see ditto_app.py
         stream_route): the voice goes in order, frames come back as drawn."""
         if self._ws is not None and not self._ws.closed:
             return True
         url = self._endpoint.replace("https://", "wss://").replace("http://", "ws://") + "/stream"
+        if self._avatar:
+            url += f"?avatar={self._avatar}"
         try:
             self._ws = await self._session.ws_connect(
                 url, headers={"x-avatar-token": self._token}, heartbeat=20,
@@ -147,6 +153,7 @@ class DittoAvatarRTC(FrameProcessor):
         self._reader = asyncio.get_running_loop().create_task(self._read(self._ws))
         return True
 
+    # Flow (66): numbered JPEG frames from Ditto, filed by turn and frame number.
     async def _read(self, ws: aiohttp.ClientWebSocketResponse) -> None:
         try:
             async for message in ws:
@@ -189,6 +196,7 @@ class DittoAvatarRTC(FrameProcessor):
 
     # Pipeline ----------------------------------------------------------------
 
+    # Flow (63): Maya's voice arrives here and is held back until its face frames are drawn.
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
 
@@ -249,6 +257,7 @@ class DittoAvatarRTC(FrameProcessor):
 
     # Voice in ----------------------------------------------------------------
 
+    # Flow (64): send the voice to Ditto: {type: turn} once per reply, then the audio.
     async def _feed(self, pcm: bytes) -> None:
         turn = self._turn
         if turn is None:
@@ -314,6 +323,7 @@ class DittoAvatarRTC(FrameProcessor):
         except asyncio.TimeoutError:
             return False
 
+    # Flow (67): out in order: frame k, then its 40 ms of voice. A frame later than 2.2 s is skipped; the voice never waits.
     async def _play(self, turn: Turn) -> None:
         cursor = 0  # samples sent
         index = 0  # frame index
@@ -372,6 +382,7 @@ class DittoAvatarRTC(FrameProcessor):
         return turn.frames.pop(index, None)
 
 
+# Flow (68): JPEG -> image frame for FaceTrack (cf_transport.py, Flow 69).
 def _decode(jpeg: bytes) -> OutputImageRawFrame:
     with Image.open(io.BytesIO(jpeg)) as image:
         rgb = image.convert("RGB")

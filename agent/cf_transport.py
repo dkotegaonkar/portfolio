@@ -74,6 +74,7 @@ def _internet_host_addresses(use_ipv4: bool, use_ipv6: bool) -> list[str]:
 aioice.ice.get_host_addresses = _internet_host_addresses
 
 
+# Flow (17, 69): the agent's face track. A frame every 40 ms from the start (black until Ditto's first frame), encoded as VP8 by aiortc.
 class FaceTrack(VideoStreamTrack):
     """The agent's video track, sending a frame every tick from the start.
 
@@ -129,6 +130,7 @@ class FaceTrack(VideoStreamTrack):
         return frame
 
 
+# Flow (16): the only code that calls Cloudflare's API; the token comes from the environment and never reaches the browser.
 class CloudflareSFU:
     """The few Cloudflare Realtime SFU calls this needs."""
 
@@ -252,6 +254,7 @@ class CloudflareConnection(BaseObject):
 
     # Cloudflare negotiation ------------------------------------------------------
 
+    # Flow (15): Cloudflare session 1: the agent's voice + face (called from POST /session).
     async def publish(self) -> str:
         """Push the agent's voice and face. Returns the session id the
         visitor pulls them from."""
@@ -266,6 +269,7 @@ class CloudflareConnection(BaseObject):
         await self._push.setRemoteDescription(RTCSessionDescription(sdp=answer, type="answer"))
         return self.push_session
 
+    # Flow (33): the visitor's pull must wait until the face is flowing, or Cloudflare leaves it out.
     async def wait_published(self, timeout: float = 10.0) -> None:
         """Wait until the voice and face are flowing into Cloudflare: a
         visitor pulling earlier would get an offer without the face."""
@@ -275,6 +279,7 @@ class CloudflareConnection(BaseObject):
         except asyncio.TimeoutError:
             logger.warning("Cloudflare push not connected yet; visitor pulls anyway")
 
+    # Flow (30): Cloudflare session 3: the agent pulls the visitor's mic and hands it to Pipecat's input.
     async def subscribe_mic(self, visitor_session: str, track: str = "mic") -> None:
         """Pull the visitor's microphone once they have published it."""
         # Cloudflare leaves a track that has not sent anything yet out of the
@@ -318,6 +323,7 @@ class CloudflareConnection(BaseObject):
         else:
             await self._maybe_announce()
 
+    # Flow (49): the agent's push and mic pull are both connected -> "connected" -> bot.py on_connected (Flow 50).
     async def _maybe_announce(self):
         if not self._announced and self.is_connected():
             self._announced = True
@@ -333,6 +339,7 @@ class CloudflareConnection(BaseObject):
         await self._call_event_handler("closed")
 
 
+# Flow (24): Cloudflare session 2: the visitor's mic, pushed with the browser's own offer.
 async def publish_visitor(sfu: CloudflareSFU, offer_sdp: str, mid: str, track: str = "mic") -> tuple[str, str]:
     """The visitor's push, done on their behalf (the API token stays here).
     Returns (session id, SDP answer)."""
@@ -341,6 +348,7 @@ async def publish_visitor(sfu: CloudflareSFU, offer_sdp: str, mid: str, track: s
     return session, answer
 
 
+# Flow (34): Cloudflare session 4: the visitor pulls the agent's voice + face.
 async def subscribe_visitor(sfu: CloudflareSFU, agent_session: str) -> tuple[str, str]:
     """Start the visitor's pull of the agent's voice and face. Returns
     (session id, SDP offer); the browser answers via sfu.answer()."""

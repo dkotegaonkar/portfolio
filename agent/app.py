@@ -22,6 +22,7 @@ Run locally:  cd agent && uvicorn app:app --port 8080 --env-file ../backend/.env
 import asyncio
 import json
 import os
+import re
 import sys
 import uuid
 
@@ -88,6 +89,7 @@ def sse(event: dict) -> str:
     return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
 
+# Flow (14): one conversation: the Cloudflare API client and the agent's CloudflareConnection.
 class Call:
     """One WebRTC conversation: the agent's Cloudflare connection and the
     queue of events streaming to the visitor's page."""
@@ -111,6 +113,7 @@ def allowed(request: Request) -> bool:
     return not origin or origin in allowed_origins()
 
 
+# Flow (13): POST /session from rtcClient.ts (Flow 9): checks origin, Cloudflare keys and the session cap.
 @app.post("/session")
 async def session(request: Request):
     global active
@@ -122,10 +125,16 @@ async def session(request: Request):
     if active >= MAX_CONCURRENT:
         return JSONResponse({"error": "Too many active conversations"}, status_code=503)
 
+    # ?avatar=<name> picks the face Ditto animates (ditto_app.py AVATARS).
+    # Only simple names pass; Ditto falls back to the default for unknown ones.
+    avatar = request.query_params.get("avatar", "")
+    avatar = avatar if re.fullmatch(r"[a-z0-9_-]{1,32}", avatar) else ""
+
     active += 1
     http = aiohttp.ClientSession()
     call = Call(http)
     try:
+        # Flow (15): push the agent's voice + face tracks to Cloudflare (session 1, cf_transport.py). They stay empty until the first reply.
         await call.connection.publish()
     except Exception:
         logger.exception("Could not publish to Cloudflare")
@@ -137,13 +146,16 @@ async def session(request: Request):
 
     async def stream():
         global active
-        bot = asyncio.create_task(run_cf_bot(call.connection))
+        # Flow (19): start the Pipecat bot (bot.py, Flow 39). The GPUs are warmed later (Flow 51).
+        bot = asyncio.create_task(run_cf_bot(call.connection, avatar=avatar))
         try:
+            # Flow (20): our conversation id: the browser's first SSE event (rtcClient.ts, Flow 10).
             yield sse({"type": "session", "id": call.id})
             quiet = 0.0
             while not bot.done():
                 # A closed tab only shows up as a disconnect here; without this
                 # check the agent (and its hold on Ditto) outlived the visitor.
+                # Flow (21): forward events to the browser; notice a closed tab; keep-alive every 15 quiet seconds.
                 if await request.is_disconnected():
                     logger.info("Visitor left; ending the session")
                     break
@@ -165,6 +177,7 @@ async def session(request: Request):
                 logger.opt(exception=bot.exception()).error("Session crashed")
             yield sse({"type": "ended"})
         finally:
+            # Flow (73): session over: cancel the bot, close the Cloudflare connections, free the slot.
             calls.pop(call.id, None)
             active -= 1
             # Close the media first: Pipecat's cancel can otherwise wait for
@@ -198,6 +211,7 @@ async def _call_for(request: Request, call_id: str) -> Call | JSONResponse:
     return call
 
 
+# Flow (24): the visitor's mic offer (rtcClient.ts, Flow 23) -> Cloudflare session 2; only the SDP answer goes back (Flow 25).
 @app.post("/rtc/{call_id}/publish")
 async def rtc_publish(call_id: str, request: Request):
     from cf_transport import publish_visitor
@@ -211,6 +225,7 @@ async def rtc_publish(call_id: str, request: Request):
     return {"sdp": answer}
 
 
+# Flow (29): the visitor's mic is connected to Cloudflare: start pulling it (cf_transport.py, Flow 30).
 @app.post("/rtc/{call_id}/mic")
 async def rtc_mic(call_id: str, request: Request):
     """The visitor's mic is connected to Cloudflare: now the agent can pull it.
@@ -224,6 +239,7 @@ async def rtc_mic(call_id: str, request: Request):
     return {"ok": True}
 
 
+# Flow (33, 34): wait until the agent's face flows into Cloudflare, then pull voice + face into session 4 and return Cloudflare's offer.
 @app.post("/rtc/{call_id}/subscribe")
 async def rtc_subscribe(call_id: str, request: Request):
     from cf_transport import subscribe_visitor
@@ -236,6 +252,7 @@ async def rtc_subscribe(call_id: str, request: Request):
     return {"session": session_id, "sdp": offer}
 
 
+# Flow (37): the browser's answer (Flow 36) -> Cloudflare renegotiate: voice + face now reach the browser.
 @app.post("/rtc/{call_id}/subscribe/answer")
 async def rtc_subscribe_answer(call_id: str, request: Request):
     call = await _call_for(request, call_id)

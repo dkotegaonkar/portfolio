@@ -13,6 +13,7 @@ const AgentContext = createContext<AgentContextValue | null>(null);
  * so starting a call from anywhere never opens a second microphone.
  */
 export function AgentProvider({ children }: { children: ReactNode }) {
+  // Flow (2): the one agent (state, transcript, video stream, start, stop) shared by the whole site.
   const agent = useAgent();
   return (
     <AgentContext.Provider value={agent}>{children}</AgentContext.Provider>

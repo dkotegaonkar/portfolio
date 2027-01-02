@@ -133,6 +133,7 @@ class ErrorWatch(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
+# Flow (47): no mic audio reaches Whisper until "ready", or while the agent speaks.
 class MicGate(FrameProcessor):
     """For WebRTC, where the browser sends its microphone as a track and
     cannot hold it shut itself: replaces the visitor's audio with silence
@@ -203,7 +204,8 @@ async def run_bot(websocket: WebSocket) -> None:
     )
 
 
-async def run_cf_bot(connection) -> None:
+# Flow (39): started by POST /session (app.py, Flow 19): Pipecat's WebRTC transport on top of the Cloudflare connection.
+async def run_cf_bot(connection, avatar: str = "") -> None:
     """One conversation over WebRTC through the Cloudflare Realtime SFU
     (cf_transport.py). The connection is already published; the visitor's
     mic is pulled once they publish it."""
@@ -225,17 +227,19 @@ async def run_cf_bot(connection) -> None:
         ),
     )
     await run_session(
-        transport, rtc=True,
+        transport, rtc=True, avatar=avatar,
         connect_event="on_client_connected", disconnect_event="on_client_disconnected",
     )
 
 
-async def run_session(transport, *, rtc: bool, connect_event: str, disconnect_event: str) -> None:
+# Flow (40): builds the services and the pipeline, then runs it until the session ends.
+async def run_session(transport, *, rtc: bool, connect_event: str, disconnect_event: str, avatar: str = "") -> None:
     started = time.monotonic()
     http = aiohttp.ClientSession()
     voice_endpoint = os.environ["VOICE_ENDPOINT"].rstrip("/")
     token = os.environ["AVATAR_TOKEN"]
 
+    # Flow (41): speech-to-text: Whisper on the Modal voice app.
     stt = WhisperSTT(endpoint=voice_endpoint, token=token, session=http)
     gemini = GoogleLLMService(
         api_key=os.environ["GEMINI_API_KEY"],
@@ -260,7 +264,9 @@ async def run_session(transport, *, rtc: bool, connect_event: str, disconnect_ev
             ),
         )
         llms.insert(0, groq)
+    # Flow (42): Groq first; Gemini answers the same question whenever Groq fails.
     llm = LLMSwitcher(llms=llms, strategy_type=FailoverOnAnyError, retry_on_failover=True)
+    # Flow (43): text-to-speech: Maya, the cloned voice, on the Modal voice app.
     tts = MayaTTS(endpoint=voice_endpoint, token=token, session=http, speed=VOICE_SPEED)
 
     idle_timer: asyncio.TimerHandle | None = None
@@ -269,6 +275,7 @@ async def run_session(transport, *, rtc: bool, connect_event: str, disconnect_ev
     ending = False
     task: PipelineTask | None = None
 
+    # Flow (71): ends the session: time limit, idle, mic gone, or both LLMs failing.
     async def finish(reason: str, error: str | None = None) -> None:
         nonlocal ending
         if ending or task is None:
@@ -296,9 +303,10 @@ async def run_session(transport, *, rtc: bool, connect_event: str, disconnect_ev
 
     gate = MicGate() if rtc else None
     if rtc:
+        # Flow (44): lip sync: Ditto on Modal, one WebSocket per conversation.
         avatar = DittoAvatarRTC(
             endpoint=os.getenv("AVATAR_ENDPOINT"), token=token, session=http,
-            on_turn_end=touch, on_reply=gate.replying,
+            on_turn_end=touch, on_reply=gate.replying, avatar=avatar,
         )
     else:
         avatar = DittoAvatar(
@@ -306,10 +314,12 @@ async def run_session(transport, *, rtc: bool, connect_event: str, disconnect_ev
         )
 
     context = LLMContext()
+    # Flow (45): Silero VAD decides when the visitor's turn is over; the context keeps the conversation history.
     aggregators = LLMContextAggregatorPair(
         context, user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer())
     )
 
+    # Flow (46): input -> MicGate -> STT -> LLM -> TTS -> avatar -> output (Cloudflare).
     pipeline = Pipeline(
         [
             transport.input(),
@@ -334,23 +344,28 @@ async def run_session(transport, *, rtc: bool, connect_event: str, disconnect_ev
     )
 
     @transport.event_handler(connect_event)
+    # Flow (50): both Cloudflare connections are up (cf_transport.py, Flow 49): tell the browser "preparing".
     async def on_connected(*_args):
         await task.queue_frame(ClientEventUrgent(message={"type": "preparing"}))
+        # Flow (51): wake both Modal GPUs in parallel (voice_app.py and ditto_app.py, Flow 52-53).
         voice_ok, _ = await asyncio.gather(warm_voice(http, voice_endpoint, token), avatar.warm())
         if not voice_ok:
             await finish("agent unavailable", BUSY_MESSAGE)
             return
         logger.info(f"Ready after {time.monotonic() - started:.1f}s")
+        # Flow (54): GPUs ready: the browser switches to listening.
         await task.queue_frame(ClientEventUrgent(message={"type": "ready"}))
         nonlocal limit_timer, watchdog
         if gate:
             gate.ready = True
             watchdog = asyncio.get_running_loop().create_task(watch_mic(gate))
+        # Flow (56): the 5-minute limit; the mic watchdog (watch_mic) starts just above.
         limit_timer = asyncio.get_running_loop().call_later(
             MAX_SESSION_SECONDS, later, "time limit reached"
         )
         touch()
         await task.queue_frame(
+            # Flow (57): the agent speaks first: the greeting runs through LLM -> Maya -> Ditto (Flow 61-69).
             LLMMessagesAppendFrame(messages=[{"role": "user", "content": GREETING_PROMPT}], run_llm=True)
         )
 
@@ -367,6 +382,7 @@ async def run_session(transport, *, rtc: bool, connect_event: str, disconnect_ev
                 return
 
     @transport.event_handler(disconnect_event)
+    # Flow (72): the WebRTC connection closed: stop the pipeline.
     async def on_disconnected(*_args):
         logger.info(f"Client disconnected after {time.monotonic() - started:.0f}s")
         await task.cancel()
@@ -374,6 +390,7 @@ async def run_session(transport, *, rtc: bool, connect_event: str, disconnect_ev
     try:
         runner = PipelineRunner(handle_sigint=False)
         await runner.add_workers(task)
+        # Flow (48): the pipeline runs here until the session ends.
         await runner.run()
     finally:
         for timer in (idle_timer, limit_timer):
