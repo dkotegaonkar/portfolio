@@ -60,7 +60,11 @@ export function AvatarStage({
     if (liveStream) void element.play().catch(() => undefined);
   }, [liveStream]);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [videoFailed, setVideoFailed] = useState(false);
+  // Only a file that can't load counts as failed. A refused play() (iOS Low
+  // Power Mode blocks autoplay; a source change aborts the pending play) used
+  // to set this too, which hid the face behind the placeholder for good.
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const videoFailed = failedSrc !== null && failedSrc === idleSrc;
 
   const streaming = Boolean(frameBuffer && clock && state === "speaking");
 
@@ -112,8 +116,14 @@ export function AvatarStage({
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !showVideo) return;
-    void video.play().catch(() => setVideoFailed(true));
-  }, [showVideo]);
+    // If the browser refuses to autoplay, the poster still shows the face;
+    // try again on the visitor's next tap, which counts as permission.
+    const retry = () => void video.play().catch(() => undefined);
+    video.play().catch(() => {
+      document.addEventListener("pointerdown", retry, { once: true });
+    });
+    return () => document.removeEventListener("pointerdown", retry);
+  }, [showVideo, idleSrc]);
 
   return (
     <div
@@ -123,11 +133,12 @@ export function AvatarStage({
         <video
           ref={videoRef}
           src={idleSrc}
+          poster={posterSrc}
           muted
           loop
           playsInline
           autoPlay
-          onError={() => setVideoFailed(true)}
+          onError={() => setFailedSrc(idleSrc ?? null)}
           className="h-full w-full object-cover"
         />
       )}
@@ -163,7 +174,7 @@ export function AvatarStage({
       )}
 
       {/* Fallback whenever there's no take to play at all. */}
-      {!hasSource && !streaming && <AvatarPlaceholder state={state} />}
+      {!hasSource && !streaming && !live && <AvatarPlaceholder state={state} />}
 
       <StatusBadge state={state} />
     </div>
